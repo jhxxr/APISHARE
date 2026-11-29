@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -171,6 +172,209 @@ func TestBillingAuditDisjointProviderCounters(t *testing.T) {
 	start.merge(readUsage(map[string]any{"input_tokens": 0, "cache_read_input_tokens": 173306, "output_tokens": 8}, FormatAnthropic))
 	if counts := normalizeBillingUsage(start); counts.Input != 0 || counts.inputTotal() != 173306 {
 		t.Fatal("stale inclusive start total doubled the final cached input")
+	}
+}
+
+func TestBillingAuditAnthropicThinkingTokens(t *testing.T) {
+	for _, sample := range []struct {
+		name, details string
+		want          int
+		known         bool
+	}{
+		{"reported", `,"output_tokens_details":{"thinking_tokens":40}`, 40, true},
+		{"bounded", `,"output_tokens_details":{"thinking_tokens":500}`, 120, true},
+		{"zero", `,"output_tokens_details":{"thinking_tokens":0}`, 0, true},
+		{"absent", ``, 0, false},
+		{"empty_details", `,"output_tokens_details":{}`, 0, false},
+		{"null_thinking", `,"output_tokens_details":{"thinking_tokens":null}`, 0, false},
+	} {
+		t.Run(sample.name, func(t *testing.T) {
+			payload := `{"input_tokens":12,"output_tokens":120` + sample.details + `}`
+			body, err := decodeProtocolObject([]byte(payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, parser := range []string{"readUsage", "parseUpstreamNonStream"} {
+				t.Run(parser, func(t *testing.T) {
+					var usage upstreamUsage
+					if parser == "readUsage" {
+						usage = readUsage(body, FormatAnthropic)
+					} else {
+						var text string
+						text, usage = parseUpstreamNonStream("anthropic", []byte(`{"content":[{"type":"text","text":"ok"}],"usage":`+payload+`}`))
+						if text != "ok" {
+							t.Fatalf("text changed: %q", text)
+						}
+					}
+					if usage.Prompt != 12 || usage.Completion != 120 || usage.Reasoning != sample.want || usage.ReasoningKnown != sample.known {
+						t.Fatalf("thinking usage lost or unbounded: %+v", usage)
+					}
+					counts := normalizeBillingUsage(usage)
+					if counts.inputTotal() != 12 || counts.outputTotal() != 120 || counts.Output != 120-sample.want || counts.Reasoning != sample.want {
+						t.Fatalf("thinking tokens counted twice: %+v", counts)
+					}
+					if cost := costForUsage(counts, Price{Out: 8}); math.Abs(cost.Total-960.0/1e6) > 1e-12 {
+						t.Fatalf("thinking tokens changed output charge: %+v", cost)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestBillingAuditAnthropicThinkingTokensWithoutOutput(t *testing.T) {
+	payload := `{"input_tokens":12,"output_tokens_details":{"thinking_tokens":40}}`
+	body, err := decodeProtocolObject([]byte(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, parser := range []string{"readUsage", "parseUpstreamNonStream"} {
+		t.Run(parser, func(t *testing.T) {
+			var usage upstreamUsage
+			if parser == "readUsage" {
+				usage = readUsage(body, FormatAnthropic)
+			} else {
+				var text string
+				text, usage = parseUpstreamNonStream("anthropic", []byte(`{"content":[{"type":"text","text":"ok"}],"usage":`+payload+`}`))
+				if text != "ok" {
+					t.Fatalf("text changed: %q", text)
+				}
+			}
+			if usage.Prompt != 12 || !usage.InKnown || usage.Completion != 0 || usage.OutKnown || usage.Reasoning != 40 || !usage.ReasoningKnown {
+				t.Fatalf("thinking tokens lost without output total: %+v", usage)
+			}
+		})
+	}
+}
+
+func TestBillingAuditAnthropicThinkingTokensStreamUsage(t *testing.T) {
+	for _, path := range []string{"decoder", "native"} {
+		t.Run(path, func(t *testing.T) {
+			decoder := newProtocolDecoder(FormatAnthropic)
+			var usage upstreamUsage
+			var info relayInfo
+			for _, step := range []struct {
+				payload string
+				want    int
+			}{
+				{`{"type":"message_start","message":{"usage":{"input_tokens":12,"output_tokens":120,"output_tokens_details":{"thinking_tokens":25}}}}`, 25},
+				{`{"type":"message_delta","usage":{"output_tokens":120,"output_tokens_details":{"thinking_tokens":40}}}`, 40},
+				{`{"type":"message_delta","usage":{"output_tokens":120}}`, 40},
+				{`{"type":"message_delta","usage":{"output_tokens":120,"output_tokens_details":{"thinking_tokens":0}}}`, 0},
+				{`{"type":"message_delta","usage":{"output_tokens":120}}`, 0},
+				{`{"type":"message_delta","usage":{"output_tokens":120,"output_tokens_details":{"thinking_tokens":500}}}`, 120},
+				{`{"type":"message_stop"}`, 120},
+			} {
+				if path == "decoder" {
+					_, delta, err := decoder.decode(step.payload)
+					if err != nil {
+						t.Fatal(err)
+					}
+					usage.merge(delta)
+				} else {
+					recordNativeEvent(FormatAnthropic, step.payload, &info)
+					usage = info.protocolUsage()
+				}
+				if !usage.ReasoningKnown || usage.Reasoning != step.want || usage.Completion != 120 {
+					t.Fatalf("latest reported value lost after %s: %+v", step.payload, usage)
+				}
+				if counts := normalizeBillingUsage(usage); counts.outputTotal() != 120 {
+					t.Fatalf("stream thinking tokens counted twice: %+v", counts)
+				}
+			}
+		})
+	}
+}
+
+func TestBillingAuditAnthropicThinkingTokensRelay(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, sample := range []struct {
+		name, details string
+		want          int
+		known         bool
+	}{
+		{"reported", `,"output_tokens_details":{"thinking_tokens":40}`, 40, true},
+		{"bounded", `,"output_tokens_details":{"thinking_tokens":500}`, 120, true},
+		{"zero", `,"output_tokens_details":{"thinking_tokens":0}`, 0, true},
+		{"absent", ``, 0, false},
+	} {
+		for _, format := range []clientFormat{FormatOpenAIChat, FormatOpenAIResponse} {
+			for _, upstreamSSE := range []bool{false, true} {
+				for _, stream := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s/%s/upstream_sse_%t/client_stream_%t", sample.name, format, upstreamSSE, stream), func(t *testing.T) {
+						server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							checkWireRequest(t, r, FormatAnthropic)
+							if upstreamSSE {
+								w.Header().Set("Content-Type", "text/event-stream")
+								fmt.Fprint(w, auditFormatFrames(
+									`{"type":"message_start","message":{"usage":{"input_tokens":12,"output_tokens":0}}}`,
+									`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"ok"}}`,
+									`{"type":"content_block_stop","index":0}`,
+									`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":120`+sample.details+`}}`,
+									`{"type":"message_stop"}`,
+								))
+							} else {
+								w.Header().Set("Content-Type", "application/json")
+								fmt.Fprint(w, `{"type":"message","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":12,"output_tokens":120`+sample.details+`}}`)
+							}
+						}))
+						defer server.Close()
+						rec := httptest.NewRecorder()
+						c, _ := gin.CreateTestContext(rec)
+						c.Request = httptest.NewRequest("POST", "/", nil)
+						info, wrote, err := doRelay(c, fixtureUpstream(FormatAnthropic, server.URL), fixtureTask(t, format, stream))
+						if err != nil || !wrote || rec.Code != http.StatusOK {
+							t.Fatalf("relay status=%d wrote=%t err=%v body=%s", rec.Code, wrote, err, rec.Body.String())
+						}
+						usage := info.protocolUsage()
+						if usage.Reasoning != sample.want || usage.ReasoningKnown != sample.known || normalizeBillingUsage(usage).outputTotal() != 120 {
+							t.Fatalf("relay reasoning or billed output wrong: %+v", usage)
+						}
+						payloads := []string{rec.Body.String()}
+						if stream {
+							payloads = nil
+							for _, line := range strings.Split(rec.Body.String(), "\n") {
+								if payload, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "data: "); ok && payload != "[DONE]" {
+									payloads = append(payloads, payload)
+								}
+							}
+						}
+						usageCount := 0
+						for _, payload := range payloads {
+							var root map[string]any
+							if err := json.Unmarshal([]byte(payload), &root); err != nil {
+								t.Fatal(err)
+							}
+							if stream && format == FormatOpenAIResponse {
+								if root["type"] != "response.completed" {
+									continue
+								}
+								root = object(root["response"])
+							}
+							wireUsage := object(root["usage"])
+							if wireUsage == nil {
+								continue
+							}
+							usageCount++
+							input, output, details := "prompt_tokens", "completion_tokens", "completion_tokens_details"
+							if format == FormatOpenAIResponse {
+								input, output, details = "input_tokens", "output_tokens", "output_tokens_details"
+							}
+							detail := object(wireUsage[details])
+							if wireUsage[input] != float64(12) || wireUsage[output] != float64(120) || wireUsage["total_tokens"] != float64(132) || (detail != nil) != sample.known {
+								t.Fatalf("wire usage totals or presence wrong: %s", payload)
+							}
+							if sample.known && detail["reasoning_tokens"] != float64(sample.want) {
+								t.Fatalf("wire reasoning_tokens wrong: %s", payload)
+							}
+						}
+						if usageCount != 1 {
+							t.Fatalf("got %d usage objects, want 1: %s", usageCount, rec.Body.String())
+						}
+					})
+				}
+			}
+		}
 	}
 }
 

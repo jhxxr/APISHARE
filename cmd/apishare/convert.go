@@ -487,8 +487,11 @@ func parseUpstreamNonStream(upType string, body []byte) (string, upstreamUsage) 
 				Text string `json:"text"`
 			} `json:"content"`
 			Usage struct {
-				InputTokens  int `json:"input_tokens"`
-				OutputTokens int `json:"output_tokens"`
+				InputTokens         int `json:"input_tokens"`
+				OutputTokens        int `json:"output_tokens"`
+				OutputTokensDetails *struct {
+					ThinkingTokens *int `json:"thinking_tokens"`
+				} `json:"output_tokens_details"`
 			} `json:"usage"`
 		}
 		if json.Unmarshal(body, &j) == nil {
@@ -499,6 +502,15 @@ func parseUpstreamNonStream(upType string, body []byte) (string, upstreamUsage) 
 			text = sb.String()
 			u.Prompt, u.InKnown = j.Usage.InputTokens, j.Usage.InputTokens > 0
 			u.Completion, u.OutKnown = j.Usage.OutputTokens, j.Usage.OutputTokens > 0
+			if details := j.Usage.OutputTokensDetails; details != nil && details.ThinkingTokens != nil {
+				if count, valid := protocolTokenCount(*details.ThinkingTokens); valid {
+					// Thinking is already included in output_tokens, not extra output.
+					u.Reasoning, u.ReasoningKnown = count, true
+					if u.OutKnown {
+						u.Reasoning = min(u.Reasoning, u.Completion)
+					}
+				}
+			}
 		}
 	case "gemini":
 		var j struct {

@@ -85,6 +85,11 @@ func readUsage(j map[string]any, format clientFormat) upstreamUsage {
 	}
 	switch format {
 	case FormatAnthropic:
+		readDetail(object(j["output_tokens_details"]), "thinking_tokens", &u.Reasoning, &u.ReasoningKnown)
+		// Anthropic thinking tokens are a subset of the inclusive output total.
+		if u.OutKnown {
+			u.Reasoning = min(u.Reasoning, u.Completion)
+		}
 		readDetail(j, "prompt_tokens", &u.PromptTotalAlias, &u.PromptTotalAliasKnown)
 		readDetail(j, "prompt_cache_miss_tokens", &u.PromptMissAlias, &u.PromptMissAliasKnown)
 		readDetail(j, "cache_read_input_tokens", &u.CacheRead, &u.CacheReadKnown)
