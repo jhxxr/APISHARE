@@ -719,9 +719,9 @@
     try {
       const result = await redactionAPI("request-processing/redaction/dry-run", "POST", {
         format: $("#userRequestRedactionFormat").value,
-        body: JSON.parse($("#userRequestRedactionSample").value),
+        body_json: $("#userRequestRedactionSample").value,
       });
-      output.textContent = "开启后的预览，不保存开关，不调用外部服务。\n" + JSON.stringify(result, null, 2);
+      output.textContent = "开启后的入口正文预览。真实调用的拒绝原因可在调用记录中查看。\n" + JSON.stringify(result, null, 2);
     } catch (error) { output.textContent = error.message; }
     finally { button.disabled = false; }
   }

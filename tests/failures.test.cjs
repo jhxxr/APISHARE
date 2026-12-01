@@ -45,6 +45,22 @@ test("legacy redaction records show the retained failure kind without inventing 
   assert.doesNotMatch($("failureLogList").innerHTML, /response omitted by request redaction policy/);
 });
 
+test("local redaction rejection shows its stage and error code alongside the safe reason", () => {
+  const { context, $ } = setup();
+  context.document = { readyState: "loading", addEventListener() {} };
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../cmd/apishare/web/request-redaction.js"), "utf8"), context);
+  context.renderFailureLogDetail(entry({
+    content_omitted_reason: "request_redaction_policy",
+    redaction_rejection: { stage: "headers", code: "request_redaction_rejected" },
+    upstream: { failure_kind: "request_redaction", summary: "出站请求头包含敏感文本" },
+  }));
+  const html = $("failureLogDetail").innerHTML;
+  assert.match(html, /脱敏拦截阶段.*出站请求头/s);
+  assert.match(html, /脱敏错误码.*request_redaction_rejected/s);
+  assert.match(html, /失败摘要.*出站请求头包含敏感文本/s);
+  assert.match(html, /网关已在该阶段拦截请求/);
+});
+
 test("ordinary redacted and full-content records retain their distinct empty-body guidance", () => {
   const { context, $ } = setup();
   context.renderFailureLogDetail(entry());

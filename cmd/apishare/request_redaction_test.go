@@ -104,10 +104,15 @@ func TestRequestRedactionUserRoutes(t *testing.T) {
 	if w.Code != 200 || strings.Contains(w.Body.String(), "jane@example.com") || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("dry-run %d %s", w.Code, w.Body.String())
 	}
+	w = request("POST", "request-processing/redaction/dry-run", `{"format":"openai-chat","body_json":"{\"messages\":[],\"messages\":[]}"}`, true, true)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "request_redaction_rejected") || !strings.Contains(w.Body.String(), "重复字段") {
+		t.Fatalf("textarea preview hid duplicate fields: %d %s", w.Code, w.Body.String())
+	}
 }
 
 func TestRequestRedactionResponsesWS(t *testing.T) {
 	key, _, gateway := responsesWSTestGateway(t)
+	store := testFailureLogs(t, 1<<10)
 	agentPurgeTestUser(t, key, "redaction-ws")
 	if _, err := saveUserRequestRedactionConfig("redaction-ws", true, 0); err != nil {
 		t.Fatal(err)
@@ -136,6 +141,10 @@ func TestRequestRedactionResponsesWS(t *testing.T) {
 			responsesWSWrite(t, ctx, conn, `{"type":"response.create","input":[{"type":"function_call","arguments":"{\"email\":\"jane@example.com\"}"}]}`)
 			if event := responsesWSRead(t, ctx, conn); !strings.Contains(string(event), "request_redaction_rejected") {
 				t.Fatalf("expected local rejection: %s", event)
+			}
+			entry, raw := readTestFailureLog(t, store)
+			if entry.RedactionRejection == nil || entry.RedactionRejection.Stage != "ingress" || entry.Upstream.Kind != "request_redaction" || strings.Contains(raw, "jane@example.com") {
+				t.Fatalf("missing protected WS rejection: %+v", entry)
 			}
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"apishare/internal/requestredact"
 	"github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 )
@@ -128,19 +129,22 @@ func realtimeWebSocket(c *gin.Context) {
 		return
 	}
 	redaction, err := resolveRequestRedaction(ak, model)
+	receipt := redaction.makeReceipt()
+	task := &relayTask{client: requestClientFor(c), format: FormatRealtime, endpoint: "/v1/realtime", model: model, apiKeyID: ak.ID, stream: true, requestRedaction: redaction, requestRedactionReceipt: receipt}
 	if err != nil {
-		errJSON(c, 503, "request redaction settings are unavailable")
+		task.initFailureLog(c, nil)
+		finishRedactionRejection(c, ak, task, relayInfo{}, "policy", &requestredact.Error{Kind: "unavailable"})
 		return
 	}
 	if redaction.Config.Mode == "enforce" && redaction.Config.Coverage == "strict" {
-		errJSON(c, 400, "strict request redaction does not support Realtime")
+		task.initFailureLog(c, nil)
+		finishRedactionRejection(c, ak, task, relayInfo{}, "ingress", &requestredact.Error{Kind: "unsupported"})
 		return
 	}
-	receipt := redaction.makeReceipt()
 	if redaction.Config.Mode != "off" {
 		receipt.Status, receipt.Unchecked = "unchecked", []string{"unsupported_realtime"}
+		task.requestRedactionReceipt = receipt
 	}
-	task := &relayTask{client: requestClientFor(c), format: FormatRealtime, endpoint: "/v1/realtime", model: model, apiKeyID: ak.ID, stream: true, requestRedaction: redaction, requestRedactionReceipt: receipt}
 	tried := map[int64]bool{}
 	triedKeys := map[string]bool{}
 	skey := scopedSessionKey(ak.ID, sessionKeyFromCanon(task.endpoint, c.Request.Header, &canonReq{Model: fmt.Sprint(ak.ID) + ":" + model}))
@@ -166,7 +170,8 @@ func realtimeWebSocket(c *gin.Context) {
 			continue
 		}
 		if err := checkRedactionHeaders(redaction, up, c.Request.Header, headers); err != nil {
-			handleRequestRedactionError(c, FormatRealtime, err)
+			task.initFailureLog(c, nil)
+			finishRedactionRejection(c, ak, task, info, "headers", err)
 			return
 		}
 		endpoint := upstreamURL(up.BaseURL, task.endpoint) + "?" + audioQuery(c.Request.URL.RawQuery, info.UpstreamModel)

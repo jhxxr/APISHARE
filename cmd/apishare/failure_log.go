@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"apishare/internal/requestredact"
 	"github.com/gin-gonic/gin"
 )
 
@@ -371,7 +372,8 @@ type failureLogEntry struct {
 	// say "configured limit" instead of silently showing a partial record.
 	TruncatedReason string `json:"truncated_reason,omitempty"`
 	// ContentOmittedReason is independent of the failure and size-limit markers.
-	ContentOmittedReason string `json:"content_omitted_reason,omitempty"`
+	ContentOmittedReason string                     `json:"content_omitted_reason,omitempty"`
+	RedactionRejection   *requestRedactionRejection `json:"redaction_rejection,omitempty"`
 }
 
 // failureTruncatedEntryLimit marks records shrunk to fit EntryKiB.
@@ -756,7 +758,10 @@ func failurePrefix(s string, n int) string {
 // redaction are deferred until failure, not performed on every successful call.
 func (t *relayTask) initFailureLog(c *gin.Context, body []byte) {
 	if failureLogsEnabled() {
-		t.failureBody = body
+		t.failureBodyBytes = len(body)
+		if t.requestRedaction == nil || t.requestRedaction.Config.Mode != requestredact.ModeEnforce {
+			t.failureBody = body
+		}
 		t.failureStartedAt = time.Now()
 		t.traceID = randHex(16)
 		c.Header(failureLogRequestHeader, t.traceID)
@@ -765,7 +770,7 @@ func (t *relayTask) initFailureLog(c *gin.Context, body []byte) {
 
 func recordRelayFailure(c *gin.Context, task *relayTask, info relayInfo, status int, err error, key string) {
 	s := activeFailureLogs()
-	if s == nil || task.failureBody == nil {
+	if s == nil || task.failureStartedAt.IsZero() {
 		return
 	}
 	body := info.failureReply
@@ -776,25 +781,40 @@ func recordRelayFailure(c *gin.Context, task *relayTask, info relayInfo, status 
 	kind := relayFailureKind(info, err)
 	entry := failureLogEntry{
 		Time: time.Now().UTC(), RequestID: task.traceID, Status: status, Duration: time.Since(task.failureStartedAt).Milliseconds(),
-		Request: failureRequest{Method: c.Request.Method, Route: failurePrefix(c.FullPath(), 96), Model: failurePrefix(task.modelRequest(), 96), Bytes: len(task.failureBody)},
+		Request: failureRequest{Method: c.Request.Method, Route: failurePrefix(c.FullPath(), 96), Model: failurePrefix(task.modelRequest(), 96), Bytes: task.failureBodyBytes},
 		Upstream: failureResponse{ChannelID: info.UpstreamID, Channel: failurePrefix(info.UpstreamName, 96), Model: failurePrefix(info.UpstreamModel, 96),
-			Status: info.failureHTTPStatus, Kind: kind, ErrorType: kind, Summary: failureSummaryLine(info, kind, err)},
+			Status: info.failureHTTPStatus, Kind: kind, ErrorType: kind},
 	}
-	requestHeaders := c.Request.Header
-	if task.requestRedaction != nil && task.requestRedaction.Config.Mode == "enforce" {
-		requestHeaders = failureRedactionHeaders(c.Request.Header)
+	if info.requestRedaction != nil {
+		entry.RedactionRejection = info.requestRedaction.Rejection
 	}
+	if entry.RedactionRejection != nil || task.requestRedaction != nil && task.requestRedaction.Config.Mode == requestredact.ModeEnforce {
+		// Even full-content capture must not serialize unchecked fields or provider echoes.
+		entry.Request.Redacted = true
+		entry.ContentOmittedReason = failureContentOmittedRedaction
+		entry.Upstream.Summary = failureRedactedSummary(info, kind, err)
+		entry.Upstream.Redacted = true
+	} else {
+		populateFailureContent(&entry, s, task.failureBody, c.Request.Header, body, info, kind, err, key)
+	}
+	if err := s.write(entry); err != nil {
+		log.Printf("[failure-logs] request_id=%s: %v", task.traceID, err)
+	}
+}
+
+func populateFailureContent(entry *failureLogEntry, s *failureLogStore, requestBody []byte, requestHeaders http.Header, body failureReply, info relayInfo, kind string, err error, key string) {
+	entry.Upstream.Summary = failureSummaryLine(info, kind, err)
 	entry.Request.Headers = failureRequestHeaders(requestHeaders)
-	root, _ := decodeProtocolObject(task.failureBody)
+	root, _ := decodeProtocolObject(requestBody)
 	if s.fullContent {
 		// Explicit admin opt-in: keep the diagnostics usable for real debugging.
 		// The files are 0600 inside a 0700 directory; the UI warns about scope.
 		entry.Request.Headers = failureRawHeaders(requestHeaders)
-		entry.Request.Body, entry.Request.Raw = failureRawBody(task.failureBody, s.entryBytes)
+		entry.Request.Body, entry.Request.Raw = failureRawBody(requestBody, s.entryBytes)
 	} else {
 		entry.Request.Body, entry.Request.Truncated = summarizeFailureRequest(root)
 	}
-	secrets := append([]string{key}, failureHeaderSecrets(c.Request.Header)...)
+	secrets := append([]string{key}, failureHeaderSecrets(requestHeaders)...)
 	secrets = append(secrets, info.failureSecrets...)
 	// The summary carries a raw error string, which may quote a credential;
 	// scrub the same literals before it reaches disk.
@@ -812,27 +832,9 @@ func recordRelayFailure(c *gin.Context, task *relayTask, info relayInfo, status 
 	} else {
 		entry.Upstream.setBody(body, root, secrets)
 	}
-	if task.requestRedaction != nil && task.requestRedaction.Config.Mode == "enforce" {
-		// Error payloads may echo prompts, escaped JSON, or opaque provider
-		// state. Omit rather than claiming an unparsed blob has been checked.
-		// Text coverage can retain unknown/opaque fields in memory for relay,
-		// but they cannot be persisted as if they had been checked.
-		entry.Request.Body, entry.Request.Raw = nil, ""
-		entry.Request.Truncated = len(task.failureBody) > 0
-		entry.Request.Headers = nil
-		entry.Request.Redacted = true
-		entry.ContentOmittedReason = failureContentOmittedRedaction
-		entry.Upstream.Summary = failureRedactedSummary(info, kind, err)
-		entry.Upstream.Body = ""
-		entry.Upstream.Redacted = true
-		entry.Upstream.Truncated = len(body.data) > 0
-	}
 	if len(entry.Upstream.Body) > s.entryBytes {
 		entry.Upstream.Body = failurePrefix(entry.Upstream.Body, s.entryBytes)
 		entry.Upstream.Truncated = true
-	}
-	if err := s.write(entry); err != nil {
-		log.Printf("[failure-logs] request_id=%s: %v", task.traceID, err)
 	}
 }
 
@@ -840,6 +842,7 @@ func relayFailureKind(info relayInfo, err error) string {
 	var conversion *protocolConversionError
 	var toolLimit *upstreamToolLimitError
 	var rateLimit *openCodeRateLimitError
+	var redactionErr *requestredact.Error
 	var timeout net.Error
 	switch {
 	case errors.Is(err, errDownstreamWrite), errors.Is(err, context.Canceled):
@@ -848,6 +851,8 @@ func relayFailureKind(info relayInfo, err error) string {
 		return "upstream_timeout"
 	case errors.As(err, &conversion):
 		return "protocol_conversion"
+	case errors.As(err, &redactionErr):
+		return "request_redaction"
 	case errors.As(err, &toolLimit):
 		return "upstream_tool_limit"
 	case errors.As(err, &rateLimit):
@@ -876,6 +881,10 @@ func relayFailureSummary(info relayInfo, kind string) string {
 // arbitrary Error() string, which can contain prompts, URLs or credentials.
 // All descriptions are local constants or typed numeric metadata.
 func failureRedactedSummary(info relayInfo, kind string, err error) string {
+	if kind == "request_redaction" {
+		_, detail := describeRedactionRejection("", err)
+		return detail.Reason
+	}
 	var detail string
 	var dns *net.DNSError
 	var timeout net.Error

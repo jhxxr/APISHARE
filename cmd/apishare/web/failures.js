@@ -179,6 +179,7 @@ function renderFailureLogDetail(entry) {
     ? JSON.stringify(request.body, null, 2)
     : (request.raw_body || "");
   const upstreamText = upstream.body || "";
+  const rejection = entry.redaction_rejection;
   const contentOmitted = entry.content_omitted_reason === "request_redaction_policy"
     || isLegacyFailureRedactionSummary(upstream.summary);
   const summary = failureLogSummary(upstream.summary, upstream.failure_kind || upstream.error_type);
@@ -192,6 +193,7 @@ function renderFailureLogDetail(entry) {
     <div><span>请求编号</span><strong class="failure-mono">${esc(entry.request_id || "—")}</strong></div>
     <div><span>网关状态</span><strong>${esc(entry.gateway_status || 0)}</strong></div>
     <div><span>上游状态</span><strong>${esc(upstream.http_status || "—")}</strong></div>
+    ${rejection ? `<div><span>脱敏拦截阶段</span><strong>${esc(redactionStageLabel(rejection.stage))}</strong></div><div><span>脱敏错误码</span><strong class="failure-mono">${esc(rejection.code)}</strong></div>` : ""}
     <div><span>耗时</span><strong>${fmtFailureDuration(entry.duration_ms)}</strong></div>
     <div><span>上游</span><strong>${esc(upstream.channel || "—")}</strong></div>
     <div><span>上游模型</span><strong>${esc(upstream.model || "—")}</strong></div>
@@ -206,7 +208,9 @@ function renderFailureLogDetail(entry) {
     : request.redacted
       ? "脱敏保存模式下未保存请求正文。若无强制脱敏策略限制，可切换“完整原文”后重试；不会恢复已有记录。"
       : "该记录没有保存请求正文。";
-  const upstreamEmptyNote = contentOmitted
+  const upstreamEmptyNote = rejection
+    ? "网关已在该阶段拦截请求。"
+    : contentOmitted
     ? "上游响应正文因请求强制脱敏策略未保存，不代表上游没有返回正文。"
     : "该记录没有保存上游响应正文。";
   const upstreamCut = !contentOmitted && (upstream.body_truncated || upstream.truncated);

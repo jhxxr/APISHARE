@@ -136,6 +136,7 @@ type relayTask struct {
 	client                    *requestClientState
 	traceID                   string
 	failureBody               []byte
+	failureBodyBytes          int
 	failureStartedAt          time.Time
 	format                    clientFormat
 	endpoint                  string    // 原生透传时的上游路径
@@ -220,25 +221,28 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 		userSub := userSubForKey(ak)
 		agentPurgeState := loadAgentPurgeRequestState(userSub)
 		redaction, redactionErr := resolveRequestRedaction(ak, requestedModel)
+		task := &relayTask{
+			client: requestClientFor(c), format: format, model: cr.Model, requestedModel: requestedModel,
+			nativeOnly: nativeOnly, apiKeyID: ak.ID, userSub: userSub, agentPurgeState: agentPurgeState,
+			requestRedaction: redaction, requestRedactionReceipt: redaction.makeReceipt(),
+		}
+		task.initFailureLog(c, body)
 		if redactionErr != nil {
-			handleRequestRedactionError(c, format, &requestredact.Error{Kind: "unavailable"})
+			finishRedactionRejection(c, ak, task, relayInfo{}, "policy", &requestredact.Error{Kind: "unavailable"})
 			return
 		}
-		redactionReceipt := requestRedactionReceipt{Status: "disabled"}
+		redactionReceipt := task.requestRedactionReceipt
 		if redaction != nil {
-			redactionReceipt = redaction.makeReceipt()
 			if redaction.Config.Mode != requestredact.ModeOff {
 				compactEndpoint := c.Request.URL.Path == "/v1/responses/compact" || c.Request.URL.Path == "/v1/embeddings"
 				if compactEndpoint && redaction.Config.Mode == requestredact.ModeEnforce && redaction.Config.Coverage == requestredact.CoverageStrict {
 					rejectErr := &requestredact.Error{Kind: "unsupported"}
-					recordRequestRedactionRejection(c, ak, format, cr.Model, redaction, rejectErr)
-					handleRequestRedactionError(c, format, rejectErr)
+					finishRedactionRejection(c, ak, task, relayInfo{}, "ingress", rejectErr)
 					return
 				}
 				processed, receipt, processErr := redaction.processStage(format, body, 0, "ingress")
 				if processErr != nil {
-					recordRequestRedactionRejection(c, ak, format, cr.Model, redaction, processErr)
-					handleRequestRedactionError(c, format, processErr)
+					finalizeCall(c, ak, task, relayInfo{requestRedaction: &receipt}, false, processErr, -1)
 					return
 				}
 				redactionReceipt = receipt
@@ -267,7 +271,6 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 			redaction.Receipt = redactionReceipt
 		}
 
-		originalBody := body
 		// OpenAI chat 流式注入 include_usage，尽量拿到真实用量计费
 		wantUsageChunk := false
 		if format == FormatOpenAIChat && cr.Stream {
@@ -279,7 +282,6 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 		normalAttempts := 1 + s.Retry
 		var info relayInfo
 		var attemptErr error
-		var task *relayTask
 		wrote := false
 		firstOutputTimeouts := 0
 		firstOutputFallbackPending := false
@@ -291,14 +293,9 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 		if format != FormatGemini && cr.Model != requestedModel {
 			body = replaceModelInBody(body, cr.Model)
 		}
-		task = &relayTask{
-			client: requestClientFor(c), format: format, endpoint: endpoint,
-			body: body, canon: cr, model: cr.Model, requestedModel: requestedModel,
-			stream: cr.Stream, nativeOnly: nativeOnly, apiKeyID: ak.ID,
-			userSub: userSub, agentPurgeState: agentPurgeState, requestRedaction: redaction,
-			requestRedactionReceipt: redactionReceipt, wantUsageChunk: wantUsageChunk,
-		}
-		task.initFailureLog(c, originalBody)
+		task.endpoint, task.body, task.canon = endpoint, body, cr
+		task.stream, task.wantUsageChunk = cr.Stream, wantUsageChunk
+		task.requestRedactionReceipt = redactionReceipt
 		// Routing affinity is also scoped by gateway key: identical opening
 		// messages from different users must not share an upstream, its key,
 		// or its proxy egress.
@@ -424,7 +421,11 @@ func finalizeCall(c *gin.Context, ak ApiKey, task *relayTask, info relayInfo, wr
 	task.markClientRecorded()
 	recordFailure := func(status int, originalErr error) {
 		recordRelayFailure(c, task, info, status, originalErr, ak.Key)
-		insertFailureLog(ak, info, task, status, relayFailureSummary(info, relayFailureKind(info, originalErr)))
+		summary := relayFailureSummary(info, relayFailureKind(info, originalErr))
+		if info.requestRedaction != nil && info.requestRedaction.Rejection != nil {
+			summary = info.requestRedaction.Rejection.Reason
+		}
+		insertFailureLog(ak, info, task, status, summary)
 	}
 	if !wrote {
 		if (c.Request != nil && c.Request.Context().Err() != nil) || errors.Is(lastErr, errDownstreamWrite) {
@@ -683,9 +684,10 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 		reqBody = processed.Body
 		if task.requestRedaction.Config.Mode == requestredact.ModeEnforce {
 			if bounded, budgetErr := boundAgentPurgeBody(reqBody, wireFormat, upModel, task); budgetErr != nil {
-				receipt.Status = "rejected"
+				rejectErr := &requestredact.Error{Kind: "context_limit"}
+				receipt = receipt.rejected("budget", rejectErr)
 				info.requestRedaction = &receipt
-				return info, false, &requestredact.Error{Kind: "limit"}
+				return info, false, rejectErr
 			} else {
 				reqBody = bounded
 			}
@@ -763,6 +765,8 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 	}
 	if task.requestRedaction != nil && task.requestRedaction.Config.Mode == requestredact.ModeEnforce {
 		if err := checkRedactionHeaders(task.requestRedaction, up, c.Request.Header, req.Header); err != nil {
+			receipt := info.requestRedaction.rejected("headers", err)
+			info.requestRedaction = &receipt
 			return info, false, err
 		}
 	}
@@ -858,7 +862,9 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 				if task.requestRedaction.Config.Mode == requestredact.ModeEnforce {
 					bounded, budgetErr := boundAgentPurgeBody(processed.Body, wireFormat, upModel, task)
 					if budgetErr != nil {
-						return nil, &requestredact.Error{Kind: "limit"}
+						rejectErr := &requestredact.Error{Kind: "context_limit"}
+						receipt = receipt.rejected("retry_budget", rejectErr)
+						return nil, rejectErr
 					}
 					processed.Body = bounded
 				}

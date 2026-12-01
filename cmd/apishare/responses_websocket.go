@@ -408,10 +408,7 @@ func (s *responsesWSSession) run(ctx context.Context, downstream *websocket.Conn
 		}
 		body, redactionErr := s.redactTurn(turn, message.body, "ingress")
 		if redactionErr != nil {
-			turn.localReject = true
-			status, code := requestRedactionErrorStatus(redactionErr)
-			_ = s.finish(turn, nil, status, "request rejected by redaction policy")
-			if err := writeResponsesWSError(ctx, downstream, &request, status, code, "request rejected by redaction policy; reconnect if settings changed"); err != nil {
+			if err := s.rejectRedactedTurn(ctx, downstream, &request, turn, len(message.body), redactionErr); err != nil {
 				return
 			}
 			continue
@@ -422,10 +419,12 @@ func (s *responsesWSSession) run(ctx context.Context, downstream *websocket.Conn
 			if err != nil {
 				var redactErr *requestredact.Error
 				if errors.As(err, &redactErr) {
-					turn.localReject = true
-					status, code := requestRedactionErrorStatus(err)
-					_ = s.finish(turn, nil, status, "request rejected by redaction header policy")
-					_ = writeResponsesWSError(ctx, downstream, &request, status, code, "request rejected by redaction header policy")
+					receipt := turn.task.requestRedactionReceipt.rejected("headers", err)
+					turn.info.requestRedaction = &receipt
+					turn.info.UpstreamID, turn.info.UpstreamName, turn.info.UpstreamModel = s.up.ID, s.up.Name, s.up.mapModel(model)
+					if err := s.rejectRedactedTurn(ctx, downstream, &request, turn, len(message.body), redactErr); err != nil {
+						return
+					}
 					continue
 				}
 				if s.up != nil {
@@ -441,11 +440,6 @@ func (s *responsesWSSession) run(ctx context.Context, downstream *websocket.Conn
 			responsesWSPings(ctx, upstream, failures, &group)
 		}
 		turn.info.UpstreamID, turn.info.UpstreamName, turn.info.UpstreamModel = s.up.ID, s.up.Name, s.up.mapModel(model)
-		if s.up.Type == "cliproxy" {
-			// SDK attempt records share the handshake trace. Billing still
-			// produces an independent receipt for every terminal response ID.
-			turn.task.traceID = s.coreTrace
-		}
 		if request.Model != turn.info.UpstreamModel {
 			body = replaceModelInBody(body, turn.info.UpstreamModel)
 		}
@@ -457,13 +451,14 @@ func (s *responsesWSSession) run(ctx context.Context, downstream *websocket.Conn
 		}
 		body, redactionErr = s.redactTurn(turn, body, "outbound")
 		if redactionErr != nil {
-			turn.localReject = true
-			status, code := requestRedactionErrorStatus(redactionErr)
-			_ = s.finish(turn, nil, status, "request rejected by redaction policy")
-			if err := writeResponsesWSError(ctx, downstream, &request, status, code, "request rejected by redaction policy"); err != nil {
+			if err := s.rejectRedactedTurn(ctx, downstream, &request, turn, len(message.body), redactionErr); err != nil {
 				return
 			}
 			continue
+		}
+		if s.up.Type == "cliproxy" {
+			// Only turns actually sent to the SDK share the handshake trace.
+			turn.task.traceID = s.coreTrace
 		}
 		s.redactionPolicy = redactionPolicyIdentity(turn.task.requestRedaction)
 		if err := realtimeWrite(ctx, upstream, websocket.MessageText, body); err != nil {
@@ -735,6 +730,19 @@ func (s *responsesWSSession) redactTurn(turn *responsesWSTurn, body []byte, stag
 		turn.task.requestRedactionReceipt = receipt
 	}
 	return result.Body, err
+}
+
+func (s *responsesWSSession) rejectRedactedTurn(ctx context.Context, downstream *websocket.Conn, request *responsesWSRequest, turn *responsesWSTurn, bodyBytes int, err error) error {
+	turn.localReject = true
+	turn.task.failureStartedAt = turn.info.startedAt
+	turn.task.failureBodyBytes = bodyBytes
+	status, code := requestRedactionErrorStatus(err)
+	reason := turn.info.requestRedaction.Rejection.Reason
+	recordRelayFailure(s.c, &turn.task, turn.info, status, err, turn.key.Key)
+	if err := s.finish(turn, nil, status, reason); err != nil {
+		return err
+	}
+	return writeResponsesWSError(ctx, downstream, request, status, code, reason)
 }
 
 func (s *responsesWSSession) reject(model string, status int, detail string) {

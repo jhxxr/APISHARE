@@ -307,6 +307,11 @@ function renderLogDetails() {
   const purge = log.billing?.agent_purge;
   const purgeSection = purge ? '<section class="log-detail-section"><h3>个性化提示词</h3><p><strong>' + esc(logAgentPurgeLabel(log)) + '</strong> · ' + esc(purge.name || (purge.persona === "neutral" ? "中性模板" : purge.persona)) + ' · ' + esc(({ append: "追加模板", replace: "替换身份行", strict: "严格替换" })[purge.mode] || purge.mode) + '</p><p class="muted">该标记表示已将内置角色写入本次上游请求，调用结果以请求状态为准。</p></section>' : '';
   const fields = [["模型", log.model || "—"], ["上游服务", log.upstream_name || "未分配"], ["API 密钥", log.key_name || "—"], ["请求 IP", ipValue || "—"], ["请求端点", log.endpoint || "—"], ["总耗时", perf.total ? fmtDuration(perf.total) : "—"], ["首 Token 延迟", perf.first ? fmtDuration(perf.first) : "—"], ["输出速度", perf.tps ? perf.tps + " tok/s" : "—"], ["费用", fmtUSD(log.cost_usd)]];
+  const rejection = log.billing?.request_redaction?.rejection;
+  if (rejection) {
+    fields.push(["脱敏拦截阶段", redactionStageLabel(rejection.stage)], ["脱敏错误码", rejection.code]);
+    if (log.trace_id) fields.push(["请求编号", log.trace_id]);
+  }
   $("logDetailBody").innerHTML = '<div class="log-detail-status">' + statusBadge(log.status) + '<strong>' + (log.status >= 200 && log.status < 300 ? "请求成功" : "请求失败") + '</strong></div><dl class="log-detail-fields">' + fields.map(([label, value]) => {
     let ddContent = esc(value);
     if (label === "模型") ddContent = modelLabel(log.model);

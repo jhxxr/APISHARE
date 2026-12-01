@@ -80,7 +80,17 @@ func (e *Error) Error() string {
 	case "unsupported":
 		return "request contains content that cannot be checked by the selected coverage"
 	case "tool_argument":
-		return "request contains sensitive text in tool arguments"
+		return "request contains sensitive text in tool arguments or fixed schema values"
+	case "tool_argument_json":
+		return "tool arguments could not be inspected as JSON"
+	case "invalid_json":
+		return "request must be a single JSON object without duplicate keys"
+	case "header":
+		return "outbound headers contain a client credential or sensitive text"
+	case "final_match":
+		return "sensitive text remains after replacement"
+	case "context_limit":
+		return "processed request exceeds the model context budget"
 	case "limit":
 		return "request exceeds the redaction processing limit"
 	default:
@@ -257,10 +267,10 @@ func (c *Compiled) Process(format string, body []byte) (Result, error) {
 		}
 		return result, err
 	}
-	if c.config.Mode == ModeEnforce && c.config.Coverage == CoverageStrict && len(w.unchecked) > 0 {
+	result.Unchecked = sortedKeys(w.unchecked)
+	if c.config.Mode == ModeEnforce && c.config.Coverage == CoverageStrict && len(result.Unchecked) > 0 {
 		return result, &Error{Kind: "unsupported"}
 	}
-	result.Unchecked = sortedKeys(w.unchecked)
 	result.Findings = sortedFindings(w.findings)
 	for _, finding := range result.Findings {
 		result.Matched += finding.Count
@@ -433,7 +443,8 @@ func (w *walker) stringLeaves(value any) (any, bool, error) {
 	switch item := value.(type) {
 	case string:
 		// Tool results may be encoded JSON; decode before inspecting leaves.
-		if strings.HasPrefix(strings.TrimSpace(item), "{") || strings.HasPrefix(strings.TrimSpace(item), "[") {
+		trimmed := strings.TrimLeft(item, " \t\r\n")
+		if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 			var decoded any
 			decoder := json.NewDecoder(strings.NewReader(item))
 			decoder.UseNumber()
@@ -444,7 +455,17 @@ func (w *walker) stringLeaves(value any) (any, bool, error) {
 				}
 				if changed {
 					encoded, err := json.Marshal(updated)
-					return string(encoded), true, err
+					if err != nil {
+						return value, false, err
+					}
+					// Tools can append log lines after their JSON result. Inspect
+					// those lines as text and keep them in the returned output.
+					tail, _, _, err := w.text(item[decoder.InputOffset():])
+					if err != nil {
+						return value, false, err
+					}
+					leading := item[:len(item)-len(trimmed)]
+					return leading + string(encoded) + tail, true, nil
 				}
 			}
 		}
@@ -515,6 +536,27 @@ func (w *walker) textInput(value any) (any, bool, error) {
 }
 
 func (w *walker) content(value any) (any, bool, error) {
+	return w.walkContent(value, false)
+}
+
+// A tool can return a string containing JSON, or protocol content blocks.
+// Only the text of a block is a tool result, not its image data or identifiers.
+func (w *walker) toolResult(value any) (any, bool, error) {
+	if _, blocks := value.([]any); blocks {
+		return w.walkContent(value, true)
+	}
+	return w.stringLeaves(value)
+}
+
+func (w *walker) contentText(text string, toolOutput bool) (any, bool, error) {
+	if toolOutput {
+		return w.stringLeaves(text)
+	}
+	updated, changed, _, err := w.text(text)
+	return updated, changed, err
+}
+
+func (w *walker) walkContent(value any, toolOutput bool) (any, bool, error) {
 	w.nodes++
 	if w.nodes > MaxNodes {
 		return value, false, &Error{Kind: "limit"}
@@ -524,12 +566,11 @@ func (w *walker) content(value any) (any, bool, error) {
 		if mediaPlaceholder.MatchString(item) {
 			return item, false, nil
 		}
-		updated, changed, _, err := w.text(item)
-		return updated, changed, err
+		return w.contentText(item, toolOutput)
 	case []any:
 		changed := false
 		for i := range item {
-			updated, didChange, err := w.content(item[i])
+			updated, didChange, err := w.walkContent(item[i], toolOutput)
 			if err != nil {
 				return value, false, err
 			}
@@ -553,7 +594,7 @@ func (w *walker) content(value any) (any, bool, error) {
 			return item, false, nil
 		}
 		if typ == "tool_result" {
-			updated, changed, err := w.stringLeaves(item["content"])
+			updated, changed, err := w.toolResult(item["content"])
 			if changed {
 				item["content"] = updated
 			}
@@ -582,7 +623,7 @@ func (w *walker) content(value any) (any, bool, error) {
 		}
 		changed := false
 		if text, ok := item["text"].(string); ok && (typ == "" || isTextContentType(typ)) {
-			updated, didChange, _, err := w.text(text)
+			updated, didChange, err := w.contentText(text, toolOutput)
 			if err != nil {
 				return value, false, err
 			}
@@ -598,7 +639,7 @@ func (w *walker) content(value any) (any, bool, error) {
 			if _, ok := nested.(string); !ok && nested == nil {
 				continue
 			}
-			updated, didChange, err := w.content(nested)
+			updated, didChange, err := w.walkContent(nested, toolOutput)
 			if err != nil {
 				return value, false, err
 			}
@@ -649,7 +690,7 @@ func (w *walker) responsesInput(value any) (any, bool, error) {
 				continue
 			}
 			if typ == "function_call_output" {
-				if updated, didChange, err := w.stringLeaves(item["output"]); err != nil {
+				if updated, didChange, err := w.toolResult(item["output"]); err != nil {
 					return value, false, err
 				} else if didChange {
 					item["output"], changed = updated, true
@@ -700,7 +741,7 @@ func (w *walker) inspectToolValue(value any) error {
 		var decoded any
 		if json.Unmarshal([]byte(text), &decoded) != nil {
 			if w.enforce {
-				return &Error{Kind: "tool_argument"}
+				return &Error{Kind: "tool_argument_json"}
 			}
 			decoded = text
 		}
@@ -1017,20 +1058,20 @@ func decodeUniqueObject(body []byte) (map[string]any, error) {
 	decoder.UseNumber()
 	nodes := 0
 	if err := consumeValue(decoder, 0, &nodes); err != nil {
-		return nil, errors.New("invalid JSON request")
+		var problem *Error
+		if errors.As(err, &problem) {
+			return nil, problem
+		}
+		return nil, &Error{Kind: "invalid_json"}
 	}
-	if _, err := decoder.Token(); errors.Is(err, io.EOF) {
-		// The first token walk must consume exactly one JSON value.
-	} else if err != nil {
-		return nil, errors.New("invalid JSON request")
-	} else {
-		return nil, errors.New("invalid JSON request")
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, &Error{Kind: "invalid_json"}
 	}
 	var root map[string]any
 	decoder = json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 	if err := decoder.Decode(&root); err != nil || root == nil {
-		return nil, errors.New("request body must be a JSON object")
+		return nil, &Error{Kind: "invalid_json"}
 	}
 	return root, nil
 }
@@ -1038,7 +1079,7 @@ func decodeUniqueObject(body []byte) (map[string]any, error) {
 func consumeValue(decoder *json.Decoder, depth int, nodes *int) error {
 	*nodes++
 	if depth > MaxDepth || *nodes > MaxNodes {
-		return errors.New("depth limit")
+		return &Error{Kind: "limit"}
 	}
 	token, err := decoder.Token()
 	if err != nil {

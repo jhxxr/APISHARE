@@ -152,27 +152,22 @@ func audioHTTPHandler(c *gin.Context) {
 		format = FormatRealtime
 	}
 	redaction, err := resolveRequestRedaction(ak, request.model)
+	receipt := redaction.makeReceipt()
+	task := &relayTask{client: requestClientFor(c), format: format, endpoint: c.Request.URL.Path, model: request.model, apiKeyID: ak.ID, requestRedaction: redaction, requestRedactionReceipt: receipt}
+	task.initFailureLog(c, body)
 	if err != nil {
-		handleRequestRedactionError(c, format, &requestredact.Error{Kind: "unavailable"})
+		finishRedactionRejection(c, ak, task, relayInfo{}, "policy", &requestredact.Error{Kind: "unavailable"})
 		return
 	}
 	if redaction.Config.Mode == requestredact.ModeEnforce && redaction.Config.Coverage == requestredact.CoverageStrict {
-		handleRequestRedactionError(c, format, &requestredact.Error{Kind: "unsupported"})
+		finishRedactionRejection(c, ak, task, relayInfo{}, "ingress", &requestredact.Error{Kind: "unsupported"})
 		return
 	}
-	receipt := redaction.makeReceipt()
 	if redaction.Config.Mode != requestredact.ModeOff {
 		receipt.Unchecked = []string{"unsupported_audio_or_realtime"}
 		receipt.Status = "unchecked"
+		task.requestRedactionReceipt = receipt
 	}
-	task := &relayTask{client: requestClientFor(c), format: format, endpoint: c.Request.URL.Path, model: request.model, apiKeyID: ak.ID, requestRedaction: redaction, requestRedactionReceipt: receipt}
-	// These endpoints are explicitly not inspected in text coverage. Never
-	// persist an unchecked audio/SDP payload as a redacted diagnostic.
-	failureBody := body
-	if redaction.Config.Mode == requestredact.ModeEnforce {
-		failureBody = nil
-	}
-	task.initFailureLog(c, failureBody)
 	tried := map[int64]bool{}
 	triedKeys := map[string]bool{}
 	skey := scopedSessionKey(ak.ID, sessionKeyFromCanon(task.endpoint, c.Request.Header, &canonReq{Model: request.model}))
@@ -208,7 +203,7 @@ func audioHTTPHandler(c *gin.Context) {
 		// wildcard header passthrough rule in the upstream configuration.
 		req.Header.Set("Content-Type", contentType)
 		if err := checkRedactionHeaders(redaction, up, c.Request.Header, req.Header); err != nil {
-			handleRequestRedactionError(c, format, err)
+			finishRedactionRejection(c, ak, task, relayInfo{UpstreamID: up.ID, UpstreamName: up.Name, UpstreamModel: upstreamModel}, "headers", err)
 			return
 		}
 		client, err := audioClient(up)

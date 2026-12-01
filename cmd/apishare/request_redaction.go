@@ -68,15 +68,23 @@ type requestRedactionSnapshot struct {
 }
 
 type requestRedactionReceipt struct {
-	PolicySource   string                  `json:"policy_source"`
-	PolicyRevision int64                   `json:"policy_revision,omitempty"`
-	UserRevision   int64                   `json:"user_revision,omitempty"`
-	RulesVersion   string                  `json:"rules_version"`
-	Mode           string                  `json:"mode"`
-	Coverage       string                  `json:"coverage"`
-	Status         string                  `json:"status"`
-	Stages         []requestRedactionStage `json:"stages,omitempty"`
-	Unchecked      []string                `json:"unchecked,omitempty"`
+	PolicySource   string                     `json:"policy_source"`
+	PolicyRevision int64                      `json:"policy_revision,omitempty"`
+	UserRevision   int64                      `json:"user_revision,omitempty"`
+	RulesVersion   string                     `json:"rules_version"`
+	Mode           string                     `json:"mode"`
+	Coverage       string                     `json:"coverage"`
+	Status         string                     `json:"status"`
+	Stages         []requestRedactionStage    `json:"stages,omitempty"`
+	Unchecked      []string                   `json:"unchecked,omitempty"`
+	Rejection      *requestRedactionRejection `json:"rejection,omitempty"`
+}
+
+// Fixed diagnostic labels only. Never attach matched text, raw errors or headers.
+type requestRedactionRejection struct {
+	Stage  string `json:"stage"`
+	Code   string `json:"code"`
+	Reason string `json:"reason"`
 }
 
 type requestRedactionStage struct {
@@ -426,14 +434,15 @@ func (snapshot *requestRedactionSnapshot) processStage(format clientFormat, body
 	if receipt.PolicySource == "" {
 		receipt = snapshot.makeReceipt()
 	}
-	receipt.Stages = append([]requestRedactionStage(nil), receipt.Stages...)
 	receipt.Unchecked = append([]string(nil), receipt.Unchecked...)
+	for _, unchecked := range result.Unchecked {
+		receipt.Unchecked = appendUnique(receipt.Unchecked, unchecked)
+	}
 	if err != nil {
-		receipt.Status = "rejected"
-		receipt.Stages = append(receipt.Stages, requestRedactionStage{Stage: stage, Status: "rejected"})
-		return result, receipt, err
+		return result, receipt.rejected(stage, err), err
 	}
 	if receipt.Status != "disabled" {
+		receipt.Stages = append([]requestRedactionStage(nil), receipt.Stages...)
 		stageReceipt := requestRedactionStage{Stage: stage, Findings: result.Findings, Status: "checked"}
 		if result.Changed {
 			stageReceipt.Status = "redacted"
@@ -444,9 +453,6 @@ func (snapshot *requestRedactionSnapshot) processStage(format clientFormat, body
 		}
 		if result.Changed {
 			receipt.Status = "redacted"
-		}
-		for _, unchecked := range result.Unchecked {
-			receipt.Unchecked = appendUnique(receipt.Unchecked, unchecked)
 		}
 		if len(receipt.Unchecked) > 0 && receipt.Status == "checked" {
 			receipt.Status = "unchecked"
@@ -462,17 +468,6 @@ func appendUnique(values []string, value string) []string {
 		}
 	}
 	return append(values, value)
-}
-
-func failureRedactionHeaders(headers http.Header) http.Header {
-	out := make(http.Header, len(headers))
-	for name := range headers {
-		switch strings.ToLower(name) {
-		case "accept", "openai-beta", "anthropic-version", "anthropic-beta", "user-agent", "content-type":
-			out[name] = append([]string(nil), headers.Values(name)...)
-		}
-	}
-	return out
 }
 
 func stripForwardingIdentityHeaders(headers http.Header) {
@@ -556,37 +551,58 @@ func requestRedactionSafeHeader(name string) bool {
 	}
 }
 
-func recordRequestRedactionRejection(c *gin.Context, ak ApiKey, format clientFormat, model string, snapshot *requestRedactionSnapshot, err error) {
-	status, _ := requestRedactionErrorStatus(err)
-	receipt := snapshot.makeReceipt()
+func (receipt requestRedactionReceipt) rejected(stage string, err error) requestRedactionReceipt {
+	_, detail := describeRedactionRejection(stage, err)
+	receipt.Rejection = &detail
 	receipt.Status = "rejected"
-	receipt.Stages = []requestRedactionStage{{Stage: "ingress", Status: "rejected"}}
-	state := requestClientFor(c)
-	state.recorded.Store(true)
-	dbInsertLog(&CallLog{Client: state.identity, KeyID: ak.ID, KeyName: ak.Name, Model: model, Endpoint: string(format),
-		Status: status, Error: "request rejected by redaction policy", Billing: &billingDetails{Source: format, RequestRedaction: &receipt}})
+	receipt.Stages = append(append([]requestRedactionStage(nil), receipt.Stages...), requestRedactionStage{Stage: stage, Status: "rejected"})
+	return receipt
+}
+
+func describeRedactionRejection(stage string, err error) (int, requestRedactionRejection) {
+	status := http.StatusBadRequest
+	detail := requestRedactionRejection{Stage: stage, Code: "request_redaction_rejected"}
+	var problem *requestredact.Error
+	if !errors.As(err, &problem) {
+		problem = &requestredact.Error{Kind: "unavailable"}
+	}
+	switch problem.Kind {
+	case "tool_argument":
+		detail.Reason = "工具参数或工具定义的固定值命中敏感规则，请检查工具调用与定义。"
+	case "tool_argument_json":
+		detail.Reason = "工具调用的 arguments 不是有效 JSON，请检查工具调用历史。"
+	case "invalid_json":
+		detail.Reason = "请求正文须为单个 JSON 对象，请检查格式和重复字段。"
+	case "header":
+		detail.Reason = "出站请求头包含客户端凭据或敏感文本，请检查渠道的请求头覆盖与透传配置。"
+	case "final_match":
+		detail.Reason = "替换后的文本仍命中敏感规则，请检查规则与替换值。"
+	case "unsupported":
+		detail.Code, detail.Reason = "request_redaction_unsupported", "严格覆盖无法检查本次内容或接口，请检查附件、签名、远端历史或未支持字段。"
+	case "limit":
+		status, detail.Code, detail.Reason = 413, "request_redaction_limit_exceeded", "正文大小、文本长度、嵌套层数、节点数或匹配数超过脱敏检查上限。"
+	case "context_limit":
+		status, detail.Code, detail.Reason = 413, "request_redaction_limit_exceeded", "处理后的请求超过模型上下文预算，请缩短输入或降低输出上限。"
+	default:
+		status, detail.Code, detail.Reason = 503, "request_redaction_unavailable", "脱敏策略无法加载或执行，请检查策略配置与服务状态。"
+	}
+	return status, detail
 }
 
 func requestRedactionErrorStatus(err error) (int, string) {
-	var problem *requestredact.Error
-	if errors.As(err, &problem) {
-		switch problem.Kind {
-		case "unsupported":
-			return 400, "request_redaction_unsupported"
-		case "limit":
-			return 413, "request_redaction_limit_exceeded"
-		case "unavailable":
-			return 503, "request_redaction_unavailable"
-		default:
-			return 400, "request_redaction_rejected"
-		}
-	}
-	return 503, "request_redaction_unavailable"
+	status, detail := describeRedactionRejection("", err)
+	return status, detail.Code
+}
+
+func finishRedactionRejection(c *gin.Context, ak ApiKey, task *relayTask, info relayInfo, stage string, err error) {
+	receipt := task.requestRedactionReceipt.rejected(stage, err)
+	info.requestRedaction = &receipt
+	finalizeCall(c, ak, task, info, false, err, -1)
 }
 
 func handleRequestRedactionError(c *gin.Context, format clientFormat, err error) {
-	status, code := requestRedactionErrorStatus(err)
-	message := "request rejected by redaction policy; review content and coverage settings"
+	status, detail := describeRedactionRejection("", err)
+	code, message := detail.Code, detail.Reason
 	c.Header("X-APISHARE-Error-Code", code)
 	if format == FormatAnthropic && messagesState(c) != nil && c.Writer.Written() {
 		writeMessagesStreamError(c, message)
@@ -636,6 +652,43 @@ func requestRedactionDryRunView(result requestredact.Result) gin.H {
 	return view
 }
 
+type redactionDryRunSample struct {
+	Format   string          `json:"format"`
+	Body     json.RawMessage `json:"body"`
+	BodyJSON *string         `json:"body_json"` // textarea source, preserving duplicate keys and large integers
+}
+
+func (sample *redactionDryRunSample) read(c *gin.Context, envelope any) bool {
+	c.Header("Cache-Control", "no-store")
+	body := http.MaxBytesReader(c.Writer, c.Request.Body, 256<<10)
+	if err := decodeRequestRedactionBody(body, envelope); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "试运行请求超过 256 KiB，请缩小样例。"})
+		} else {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "试运行请求格式无效"})
+		}
+		return false
+	}
+	if sample.BodyJSON != nil {
+		if len(sample.Body) != 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请只提交一份样例正文"})
+			return false
+		}
+		sample.Body = json.RawMessage(*sample.BodyJSON)
+	}
+	if !json.Valid(sample.Body) {
+		writeRedactionDryRunError(c, &requestredact.Error{Kind: "invalid_json"})
+		return false
+	}
+	return true
+}
+
+func writeRedactionDryRunError(c *gin.Context, err error) {
+	status, detail := describeRedactionRejection("ingress", err)
+	c.JSON(status, gin.H{"error": detail.Reason, "code": detail.Code, "stage": detail.Stage})
+}
+
 func registerUserRequestRedactionRoutes(userAPI *gin.RouterGroup) {
 	userAPI.GET("/request-processing", func(c *gin.Context) {
 		user := c.MustGet("xauthUser").(xauthUserRecord)
@@ -669,19 +722,13 @@ func registerUserRequestRedactionRoutes(userAPI *gin.RouterGroup) {
 		c.JSON(http.StatusOK, publicRequestRedactionView(config))
 	})
 	userAPI.POST("/request-processing/redaction/dry-run", func(c *gin.Context) {
-		c.Header("Cache-Control", "no-store")
-		var request struct {
-			Format string          `json:"format"`
-			Body   json.RawMessage `json:"body"`
-		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 256<<10)
-		if decodeRequestRedactionBody(c.Request.Body, &request) != nil || len(request.Body) == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "试运行请求格式无效"})
+		var request redactionDryRunSample
+		if !request.read(c, &request) {
 			return
 		}
 		result, err := requestredact.Process(request.Format, request.Body, requestredact.PersonalConfig())
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "样例未通过脱敏检查"})
+			writeRedactionDryRunError(c, err)
 			return
 		}
 		c.JSON(http.StatusOK, requestRedactionDryRunView(result))
@@ -737,16 +784,12 @@ func registerAdminRequestRedactionRoutes(auth *gin.RouterGroup) {
 		c.JSON(http.StatusOK, gin.H{"categories": requestredact.Categories(), "personal_categories": personal.Categories, "rules_version": "builtin-v1", "formats": []string{"openai-chat", "openai-responses", "anthropic", "gemini"}})
 	})
 	auth.POST("/request-processing/redaction/dry-run", func(c *gin.Context) {
-		c.Header("Cache-Control", "no-store")
 		var request struct {
-			Format string                  `json:"format"`
-			Body   json.RawMessage         `json:"body"`
+			redactionDryRunSample
 			Policy *requestRedactionPolicy `json:"policy"`
 			KeyID  int64                   `json:"key_id"`
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 256<<10)
-		if decodeRequestRedactionBody(c.Request.Body, &request) != nil || len(request.Body) == 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "试运行请求格式无效"})
+		if !request.read(c, &request) {
 			return
 		}
 		var policy requestRedactionPolicy
@@ -771,7 +814,7 @@ func registerAdminRequestRedactionRoutes(auth *gin.RouterGroup) {
 				}
 				result, runErr := requestredact.Process(request.Format, request.Body, compiledPolicy)
 				if runErr != nil {
-					c.JSON(http.StatusBadRequest, gin.H{"error": "样例未通过个人脱敏检查"})
+					writeRedactionDryRunError(c, runErr)
 					return
 				}
 				c.JSON(http.StatusOK, gin.H{"policy_source": "user", "enabled": personal.Enabled, "result": requestRedactionDryRunView(result)})
@@ -808,7 +851,7 @@ func registerAdminRequestRedactionRoutes(auth *gin.RouterGroup) {
 		}
 		result, err := requestredact.Process(request.Format, request.Body, policyConfig(policy))
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "样例未通过脱敏检查"})
+			writeRedactionDryRunError(c, err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"policy_source": "global", "enabled": policy.Mode != requestredact.ModeOff, "result": requestRedactionDryRunView(result)})

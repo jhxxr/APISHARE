@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -107,11 +106,7 @@ func registerFailureLogAdminRoutes(auth *gin.RouterGroup) {
 			return
 		}
 		c.Header("Cache-Control", "no-store")
-		c.JSON(http.StatusOK, failureLogDetailView{
-			Name: name, Time: entry.Time, RequestID: entry.RequestID, Duration: entry.Duration,
-			Status: entry.Status, Request: entry.Request, Upstream: entry.Upstream,
-			Truncated: entry.Truncated, TruncatedReason: entry.TruncatedReason,
-		})
+		c.JSON(http.StatusOK, failureLogDetailView{Name: name, failureLogEntry: entry})
 	})
 
 	auth.DELETE("/failure-logs/:name", func(c *gin.Context) {
@@ -131,16 +126,8 @@ func registerFailureLogAdminRoutes(auth *gin.RouterGroup) {
 // failureLogDetailView is the stored entry plus the file name the console needs
 // to address it (delete, refresh). The name is not part of the record body.
 type failureLogDetailView struct {
-	Name      string          `json:"name"`
-	Time      time.Time       `json:"time"`
-	RequestID string          `json:"request_id"`
-	Duration  int64           `json:"duration_ms"`
-	Status    int             `json:"gateway_status"`
-	Request   failureRequest  `json:"request"`
-	Upstream  failureResponse `json:"upstream"`
-	Truncated bool            `json:"truncated,omitempty"`
-	// TruncatedReason lets the console explain why details were shortened.
-	TruncatedReason string `json:"truncated_reason,omitempty"`
+	Name string `json:"name"`
+	failureLogEntry
 }
 
 // failureLogSettingsView keeps one shape for every settings response so the

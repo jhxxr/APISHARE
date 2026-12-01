@@ -402,7 +402,7 @@
             <details class="request-redaction-advanced"><summary>自定义规则</summary><label class="field"><span>规则 JSON</span><textarea id="requestRedactionRules" class="code-input" rows="5" spellcheck="false" aria-describedby="requestRedactionRulesHint"></textarea><small id="requestRedactionRulesHint">格式：[{"id":"employee-id","pattern":"EMP-[0-9]{6}","replacement":"[EMPLOYEE_ID]"}]。最多 50 条；正则由服务端校验。</small></label></details>
             <details class="request-redaction-advanced"><summary>渠道追加规则</summary><label class="field"><span>渠道规则 JSON</span><textarea id="requestRedactionOverlays" class="code-input" rows="4" spellcheck="false"></textarea><small>渠道规则只增加检查，不会关闭全局规则。</small></label></details>
             <div class="request-redaction-test">
-              <div class="section-heading"><span class="section-icon"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg></span><div><h3>试运行</h3><p>只在本机规则引擎中处理样例，不请求模型、搜索或其他外部服务。</p></div></div>
+              <div class="section-heading"><span class="section-icon"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg></span><div><h3>试运行</h3><p>仅预览草稿对入口正文的处理。真实调用的渠道规则、出站请求头和预算检查结果，请在「失败诊断」或「调用日志」中查看。</p></div></div>
               <label class="field"><span>协议</span><select id="requestRedactionFormat"><option value="openai-chat">OpenAI Chat</option><option value="openai-responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option><option value="gemini">Gemini</option></select></label>
               <label class="field"><span>输入样例</span><textarea id="requestRedactionSample" rows="5" spellcheck="false"></textarea></label>
               <div class="form-actions"><button id="requestRedactionDryRun" type="button" class="btn ghost">试运行草稿</button></div>

@@ -3,9 +3,50 @@ package requestredact
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestMultimodalToolResults(t *testing.T) {
+	image := strings.Repeat("A", (1<<20)+4)
+	for _, tc := range []struct{ format, body string }{
+		{"anthropic", `{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool_1","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"%s"}},{"type":"text","text":"{\"to\":\"jane\\u0040example.com\"}"}]}]}]}`},
+		{"openai-responses", `{"input":[{"type":"function_call_output","call_id":"call_1","output":[{"type":"input_image","image_url":"data:image/png;base64,%s"},{"type":"input_text","text":"{\"to\":\"jane\\u0040example.com\"}"}]}]}`},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			body := []byte(fmt.Sprintf(tc.body, image))
+			cfg := PersonalConfig()
+			for _, mode := range []string{ModeEnforce, ModeObserve} {
+				cfg.Mode = mode
+				got, err := Process(tc.format, body, cfg)
+				if err != nil || !slices.Contains(got.Unchecked, "image") || got.Matched != 1 {
+					t.Fatalf("%s: error=%v unchecked=%v matched=%d", mode, err, got.Unchecked, got.Matched)
+				}
+				if mode == ModeEnforce && (!got.Changed || !strings.Contains(string(got.Body), "[EMAIL]") || !strings.Contains(string(got.Body), image) || strings.Contains(string(got.Body), "example.com")) {
+					t.Fatal("expected redacted text alongside the original image")
+				}
+				if mode == ModeObserve && (got.Changed || string(got.Body) != string(body)) {
+					t.Fatal("observe mode modified tool output")
+				}
+			}
+			cfg.Mode, cfg.Coverage = ModeEnforce, CoverageStrict
+			var problem *Error
+			if _, err := Process(tc.format, body, cfg); !errors.As(err, &problem) || problem.Kind != "unsupported" {
+				t.Fatalf("strict mode: %v", err)
+			}
+		})
+	}
+}
+
+func TestToolOutputPreservesTextAfterJSON(t *testing.T) {
+	body := []byte(`{"input":[{"type":"function_call_output","output":"  {\"email\":\"jane\\u0040example.com\"}\nsecond line: 13812345678"}]}`)
+	got, err := Process("openai-responses", body, PersonalConfig())
+	if err != nil || !strings.Contains(string(got.Body), `\nsecond line: [PHONE]`) || !strings.Contains(string(got.Body), "[EMAIL]") {
+		t.Fatalf("tool output lost text: %s (%v)", got.Body, err)
+	}
+}
 
 func TestProcessRedactsProtocolTextAndPreservesStructure(t *testing.T) {
 	cases := []struct {

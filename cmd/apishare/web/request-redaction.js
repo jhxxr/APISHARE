@@ -12,6 +12,13 @@ const requestRedactionSample = JSON.stringify({
 }, null, 2);
 let requestRedactionState = null;
 
+function redactionStageLabel(stage) {
+  return ({
+    policy: "加载策略", ingress: "入口正文", outbound: "出站正文", headers: "出站请求头",
+    budget: "上下文预算", retry: "重试正文", retry_budget: "重试预算", search: "搜索查询",
+  })[stage] || "脱敏检查";
+}
+
 function renderRequestRedactionPolicy(data) {
   const policy = data.policy;
   requestRedactionState = { policy, keys: data.ordinary_keys || [] };
@@ -93,10 +100,9 @@ async function dryRunRequestRedaction() {
   const button = $("requestRedactionDryRun");
   try {
     const policy = readRequestRedactionDraft();
-    const sample = JSON.parse($("requestRedactionSample").value);
     setBusy(button, true, "正在试运行…");
     const result = await api("api/request-processing/redaction/dry-run", {
-      method: "POST", body: JSON.stringify({ format: $("requestRedactionFormat").value, body: sample, policy }),
+      method: "POST", body: JSON.stringify({ format: $("requestRedactionFormat").value, body_json: $("requestRedactionSample").value, policy }),
     });
     output.textContent = JSON.stringify(result, null, 2);
   } catch (error) {
