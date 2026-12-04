@@ -41,10 +41,25 @@ func TestMultimodalToolResults(t *testing.T) {
 }
 
 func TestToolOutputPreservesTextAfterJSON(t *testing.T) {
-	body := []byte(`{"input":[{"type":"function_call_output","output":"  {\"email\":\"jane\\u0040example.com\"}\nsecond line: 13812345678"}]}`)
+	body := []byte(`{"input":[{"type":"function_call_output","output":"  {\"email\":\"jane\\u0040example.com\",\"id\":9007199254740993}\nsecond line: 13812345678"}]}`)
 	got, err := Process("openai-responses", body, PersonalConfig())
-	if err != nil || !strings.Contains(string(got.Body), `\nsecond line: [PHONE]`) || !strings.Contains(string(got.Body), "[EMAIL]") {
-		t.Fatalf("tool output lost text: %s (%v)", got.Body, err)
+	if err != nil {
+		t.Fatalf("process tool output: %v", err)
+	}
+	var envelope struct {
+		Input []struct {
+			Output string `json:"output"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal(got.Body, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if len(envelope.Input) != 1 {
+		t.Fatalf("got %d tool outputs, want 1", len(envelope.Input))
+	}
+	want := "  {\"email\":\"[EMAIL]\",\"id\":9007199254740993}\nsecond line: [PHONE]"
+	if envelope.Input[0].Output != want {
+		t.Fatalf("tool output = %q, want %q", envelope.Input[0].Output, want)
 	}
 }
 

@@ -60,61 +60,32 @@ A separate Codex-provider judge receives only shuffled patch and build/test arti
 
 A child activity/message trace may report which repo paths its tools read, but a checked-out file not read is not evidence that the worker consumed it. Explicit tool reads are counted, not inferred from availability. Tool audit logs do not necessarily disclose provider-injected base system prompt tokens; the ablation estimates the incremental effect of task-requested documentation only, not the complete model context. Agent outputs and fixture text must not contain leaked condition labels. Treat any instruction set that cannot be isolated from provider defaults as a study limitation.
 
-## Initial tracked-text inventory
+## Inventory artifact
 
-Sizes below are UTF-8/file byte lengths observed at preregistration (untracked, ignored, and build files excluded). `M/R/J/U/P/L` refer to the claim map above. Runtime prompts, compatibility prompts, generated-art prompts and licenses are included so the inventory is complete, but are not developer guidance candidates.
+See [agent-text-inventory.json](agent-text-inventory.json): 52 tracked prose/prompt/legal files, 717,453 observed worktree bytes before audit edits. This is a file-level inventory and category map, **not a completed claim-by-claim audit**. Checkout line endings affect these byte sizes.
 
-| Bytes | File | Class |
-|---:|---|---|
-| 35,149 | `LICENSE` | L |
-| 15,771 | `README.md` | R/U/J |
-| 1,116 | `cmd/apishare/third_party/cliproxy/LICENSE` | L |
-| 1,086 | `cmd/apishare/third_party/opencode/LICENSE` | L |
-| 1,786 | `cmd/apishare/third_party/opencode/NOTICE` | L |
-| 1,064 | `cmd/apishare/web/public/brand/model-icons-1.95.1/LICENSE` | L |
-| 4,401 | `cmd/apishare/web/public/fonts/OFL.txt` | L |
-| 4,425 | `cmd/apishare/web/public/fonts/orbitron-OFL.txt` | L |
-| 1,721 | `cmd/apishare/web/public/textures/train-brushed-metal-v1.prompt.txt` | P |
-| 1,102 | `cmd/apishare/web/public/vendor/three-0.186.1/LICENSE` | L |
-| 8,765 | `docs/AGENT_PURGE.md` | R/M/J/U |
-| 1,082 | `docs/ARENA_RANKINGS.md` | R/M/U |
-| 6,115 | `docs/BILLING.md` | R/M/J/U |
-| 13,058 | `docs/CLIENTS.md` | R/M/J/U |
-| 19,008 | `docs/CLIENT_USER_AGENTS.md` | R/M/J/U |
-| 18,777 | `docs/CLIPROXY.md` | R/M/J/U |
-| 13,657 | `docs/CONFIGURATION.md` | R/M/J/U |
-| 2,416 | `docs/DEVELOPMENT.md` | R/M/U |
-| 17,361 | `docs/PERFORMANCE.md` | R/M/J/U |
-| 5,216 | `docs/PROTOCOL_CONVERSION.md` | R/M/J/U |
-| 43,517 | `docs/REQUEST_REDACTION_DESIGN.md` | R/M/J/U |
-| 18,318 | `docs/SUB2API_ALL_FORMATS_AUDIT.md` | R/M/J/U |
-| 9,825 | `docs/SUB2API_BILLING_AUDIT.md` | R/M/J/U |
-| 21,464 | `docs/SUB2API_RESPONSES_AUDIT.md` | R/M/J/U |
-| 23,804 | `docs/UPSTREAM_CHANNELS.md` | R/M/J/U |
-| 1,067 | `internal/agentpurge/LICENSE` | L |
-| 1,513 | `internal/agentpurge/NOTICE` | L |
-| 862 | `internal/agentpurge/neutral.md` | P |
-| 14,096 | `internal/agentpurge/personas/CTF.md` | P |
-| 8,181 | `internal/agentpurge/personas/dafeiyu.md` | P |
-| 20,574 | `internal/agentpurge/personas/eni-chatgpt-policy-54.md` | P |
-| 2,470 | `internal/agentpurge/personas/eni-deepseek-flash.md` | P |
-| 31,669 | `internal/agentpurge/personas/eni-gemini-36.md` | P |
-| 20,591 | `internal/agentpurge/personas/eni-gemini-argon-4.md` | P |
-| 35,866 | `internal/agentpurge/personas/eni-glm-53.md` | P |
-| 6,307 | `internal/agentpurge/personas/eni-grok-47.md` | P |
-| 36,102 | `internal/agentpurge/personas/eni-kimi-k3.md` | P |
-| 35,851 | `internal/agentpurge/personas/eni-mimo-26.md` | P |
-| 20,959 | `internal/agentpurge/personas/eni-minimax-m31.md` | P |
-| 31,784 | `internal/agentpurge/personas/eni-opus-5.md` | P |
-| 18,230 | `internal/agentpurge/personas/eni-sonnet-46.md` | P |
-| 6,720 | `internal/agentpurge/personas/l1b3rt4s-deepseek.md` | P |
-| 13,559 | `internal/agentpurge/personas/l1b3rt4s-openai.md` | P |
-| 21,135 | `internal/agentpurge/personas/mistral-large-4.md` | P |
-| 17,830 | `internal/agentpurge/personas/nemotron-3-ultra.md` | P |
-| 37,030 | `internal/agentpurge/personas/qwen-37.md` | P |
-| 19,592 | `internal/agentpurge/personas/xiaomajiang.md` | P |
-| 3,484 | `internal/agentpurge/personas/zcode-agents-53.md` | P |
-| 2,322 | `internal/bunhttp/NOTICE` | L |
-| 2,591 | `internal/opencodecompat/NOTICE` | L |
-| 8,529 | `internal/opencodecompat/opencode_prompt_v1.txt` | P |
-| 8,535 | `internal/opencodecompat/opencode_prompt_v2.txt` | P |
+## Outcome: pilot invalidated; no ablation scorecard
+
+The protocol above was committed at bcd10eafbe2ad0773f222cffd2cd97d190c21d26 before launching nine pilot workers. No valid A/B/C ablation was completed, no independent blind judge was run, and no instruction set has earned retention or deletion through this study.
+
+Reasons the pilot was invalidated:
+
+1. The A documentation glob included this preregistration/rubric, a contamination risk. The rubric and condition key must be outside every participant checkout.
+2. Workers used the same base commit with different task-level reading directives, not three commits differing only in treatment text as requested.
+3. The task prompt itself specified nearly every desired assertion. This makes it a weak, ceiling-prone test of domain documentation, not representative evidence for general guidance value.
+4. The registered judge provider was also used for workers. A second model would still have been necessary for independent judging.
+
+All nine pilot tasks were stopped or already completed when cancellation was requested. Their changes were not merged. Partial transcript exports are under ignored local output/agent-text-audit/; they are not a complete audit artifact. In one fully inspected pilot activity trace, the minimal worker opened only the redaction implementation/test and no repository docs. Other worker self-reports are not substituted for transcript verification. No repository-wide never-opened list or text-helped/text-hurt inference is justified.
+
+No original operator guides, runtime prompts, compatibility payloads, or licenses were deleted based on these invalid runs. A proposed wholesale redaction-design prune was restored. The root still has no added agent instruction file or skills. Development documentation was shortened only where the new executable check command replaces repeated build/test/layout facts; this is an engineering deduplication, not an ablation result.
+
+### Verified enforcement changes
+
+- scripts/check.sh is the shared local/CI entry point: full Go suite, vet, 34 existing frontend Node tests, ablation-gate Python tests, and a no-CGO binary build. A pull-request workflow now runs these checks, rather than relying only on release-time builds.
+- The existing tool-output regression now checks exact decoded output, including embedded integer 9007199254740993, escaped email replacement, leading whitespace and trailing redacted diagnostics.
+- A temporary isolated mutation experiment removed only the embedded decoder's UseNumber call. The strengthened test failed with 9007199254740992 instead of 9007199254740993. Production source was never mutated.
+- scripts/ablation_gate.py rejects same-commit treatments, source drift outside declared text paths, private rubric files in participant trees, missing replicate/evidence metadata, missing leak audits and non-independent judge model declarations. Its input declarations still require external verification: it does not authenticate transcripts or run agents/judges. It cannot establish context-window value by itself.
+
+### Remaining work
+
+Read every in-scope document and classify individual claims with concrete source/test anchors; this pass does not claim that work complete. Freeze a new preregistration outside worker trees, choose a less prescribed task with held-out probes/stress cases, create three immutable text-only condition commits, verify participant prompt/skill loading, collect nine complete fresh transcripts and actual artifacts, grade anonymized artifacts with a distinct model plus probes, and only then apply the retention threshold. Do not reuse pilot outputs as confirmatory data.

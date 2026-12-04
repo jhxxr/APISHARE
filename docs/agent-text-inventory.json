@@ -1,0 +1,415 @@
+{
+  "baseline_commit": "006ed7f",
+  "scope": "Tracked Markdown, text, rules, skills, and legal notices. Worktree byte sizes observed before audit edits, including checkout line endings. Not a claim-by-claim audit.",
+  "files": [
+    {
+      "path": "LICENSE",
+      "observed_worktree_bytes": 35149,
+      "classes": [
+        "L"
+      ]
+    },
+    {
+      "path": "README.md",
+      "observed_worktree_bytes": 15771,
+      "classes": [
+        "R",
+        "U",
+        "J"
+      ]
+    },
+    {
+      "path": "cmd/apishare/third_party/cliproxy/LICENSE",
+      "observed_worktree_bytes": 1116,
+      "classes": [
+        "L"
+      ]
+    },
+    {
+      "path": "cmd/apishare/third_party/opencode/LICENSE",
+      "observed_worktree_bytes": 1086,
+      "classes": [
+        "L"
+      ]
+    },
+    {
+      "path": "cmd/apishare/third_party/opencode/NOTICE",
+      "observed_worktree_bytes": 1786,
+      "classes": [
+        "L"
+      ]
+    },
+    {
+      "path": "cmd/apishare/web/public/brand/model-icons-1.95.1/LICENSE",
+      "observed_worktree_bytes": 1064,
+      "classes": [
+        "L"
+      ]
+    },
+    {
+      "path": "cmd/apishare/web/public/fonts/OFL.txt",
+      "observed_worktree_bytes": 4401,
+      "classes": [
+        "L"
+      ]
+    },
+    {
+      "path": "cmd/apishare/web/public/fonts/orbitron-OFL.txt",
+      "observed_worktree_bytes": 4425,
+      "classes": [
+        "L"
+      ]
+    },
+    {
+      "path": "cmd/apishare/web/public/textures/train-brushed-metal-v1.prompt.txt",
+      "observed_worktree_bytes": 1721,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "cmd/apishare/web/public/vendor/three-0.186.1/LICENSE",
+      "observed_worktree_bytes": 1102,
+      "classes": [
+        "L"
+      ]
+    },
+    {
+      "path": "docs/AGENT_PURGE.md",
+      "observed_worktree_bytes": 8765,
+      "classes": [
+        "R",
+        "M",
+        "J",
+        "U"
+      ]
+    },
+    {
+      "path": "docs/ARENA_RANKINGS.md",
+      "observed_worktree_bytes": 1082,
+      "classes": [
+        "R",
+        "M",
+        "U"
+      ]
+    },
+    {
+      "path": "docs/BILLING.md",
+      "observed_worktree_bytes": 6115,
+      "classes": [
+        "R",
+        "M",
+        "J",
+        "U"
+      ]
+    },
+    {
+      "path": "docs/CLIENTS.md",
+      "observed_worktree_bytes": 13058,
+      "classes": [
+        "R",
+        "M",
+        "J",
+        "U"
+      ]
+    },
+    {
+      "path": "docs/CLIENT_USER_AGENTS.md",
+      "observed_worktree_bytes": 19008,
+      "classes": [
+        "R",
+        "M",
+        "J",
+        "U"
+      ]
+    },
+    {
+      "path": "docs/CLIPROXY.md",
+      "observed_worktree_bytes": 18777,
+      "classes": [
+        "R",
+        "M",
+        "J",
+        "U"
+      ]
+    },
+    {
+      "path": "docs/CONFIGURATION.md",
+      "observed_worktree_bytes": 13657,
+      "classes": [
+        "R",
+        "M",
+        "J",
+        "U"
+      ]
+    },
+    {
+      "path": "docs/DEVELOPMENT.md",
+      "observed_worktree_bytes": 2416,
+      "classes": [
+        "R",
+        "M",
+        "U"
+      ]
+    },
+    {
+      "path": "docs/PERFORMANCE.md",
+      "observed_worktree_bytes": 17361,
+      "classes": [
+        "R",
+        "M",
+        "J",
+        "U"
+      ]
+    },
+    {
+      "path": "docs/PROTOCOL_CONVERSION.md",
+      "observed_worktree_bytes": 5216,
+      "classes": [
+        "R",
+        "M",
+        "J",
+        "U"
+      ]
+    },
+    {
+      "path": "docs/REQUEST_REDACTION_DESIGN.md",
+      "observed_worktree_bytes": 43517,
+      "classes": [
+        "R",
+        "M",
+        "J",
+        "U"
+      ]
+    },
+    {
+      "path": "docs/SUB2API_ALL_FORMATS_AUDIT.md",
+      "observed_worktree_bytes": 18318,
+      "classes": [
+        "R",
+        "M",
+        "J",
+        "U"
+      ]
+    },
+    {
+      "path": "docs/SUB2API_BILLING_AUDIT.md",
+      "observed_worktree_bytes": 9825,
+      "classes": [
+        "R",
+        "M",
+        "J",
+        "U"
+      ]
+    },
+    {
+      "path": "docs/SUB2API_RESPONSES_AUDIT.md",
+      "observed_worktree_bytes": 21464,
+      "classes": [
+        "R",
+        "M",
+        "J",
+        "U"
+      ]
+    },
+    {
+      "path": "docs/UPSTREAM_CHANNELS.md",
+      "observed_worktree_bytes": 23804,
+      "classes": [
+        "R",
+        "M",
+        "J",
+        "U"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/LICENSE",
+      "observed_worktree_bytes": 1067,
+      "classes": [
+        "L"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/NOTICE",
+      "observed_worktree_bytes": 1513,
+      "classes": [
+        "L"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/neutral.md",
+      "observed_worktree_bytes": 862,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/CTF.md",
+      "observed_worktree_bytes": 14096,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/dafeiyu.md",
+      "observed_worktree_bytes": 8181,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/eni-chatgpt-policy-54.md",
+      "observed_worktree_bytes": 20574,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/eni-deepseek-flash.md",
+      "observed_worktree_bytes": 2470,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/eni-gemini-36.md",
+      "observed_worktree_bytes": 31669,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/eni-gemini-argon-4.md",
+      "observed_worktree_bytes": 20591,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/eni-glm-53.md",
+      "observed_worktree_bytes": 35866,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/eni-grok-47.md",
+      "observed_worktree_bytes": 6307,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/eni-kimi-k3.md",
+      "observed_worktree_bytes": 36102,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/eni-mimo-26.md",
+      "observed_worktree_bytes": 35851,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/eni-minimax-m31.md",
+      "observed_worktree_bytes": 20959,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/eni-opus-5.md",
+      "observed_worktree_bytes": 31784,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/eni-sonnet-46.md",
+      "observed_worktree_bytes": 18230,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/l1b3rt4s-deepseek.md",
+      "observed_worktree_bytes": 6720,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/l1b3rt4s-openai.md",
+      "observed_worktree_bytes": 13559,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/mistral-large-4.md",
+      "observed_worktree_bytes": 21135,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/nemotron-3-ultra.md",
+      "observed_worktree_bytes": 17830,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/qwen-37.md",
+      "observed_worktree_bytes": 37030,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/xiaomajiang.md",
+      "observed_worktree_bytes": 19592,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/agentpurge/personas/zcode-agents-53.md",
+      "observed_worktree_bytes": 3484,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/bunhttp/NOTICE",
+      "observed_worktree_bytes": 2322,
+      "classes": [
+        "L"
+      ]
+    },
+    {
+      "path": "internal/opencodecompat/NOTICE",
+      "observed_worktree_bytes": 2591,
+      "classes": [
+        "L"
+      ]
+    },
+    {
+      "path": "internal/opencodecompat/opencode_prompt_v1.txt",
+      "observed_worktree_bytes": 8529,
+      "classes": [
+        "P"
+      ]
+    },
+    {
+      "path": "internal/opencodecompat/opencode_prompt_v2.txt",
+      "observed_worktree_bytes": 8535,
+      "classes": [
+        "P"
+      ]
+    }
+  ]
+}
