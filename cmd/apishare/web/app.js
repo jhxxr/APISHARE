@@ -40,9 +40,9 @@ function editorOpenAIProtocol() {
   if (isOpenCodeType($("editType").value)) return $("editOpenCodeProtocol").value || "auto";
   return { "openai-chat": "chat", "openai-responses": "responses" }[$("editType").value] || "auto";
 }
-const tabNames = { dashboard: "仪表盘", keys: "API 密钥", upstreams: "上游服务", models: "模型总览", proxies: "代理配置", logs: "调用日志", failures: "失败诊断", announcements: "公告管理", pricing: "模型定价", settings: "工作空间设置", deployment: "部署配置" };
+const tabNames = { dashboard: "仪表盘", keys: "API 密钥", upstreams: "上游服务", models: "模型总览", proxies: "代理配置", logs: "调用日志", failures: "失败诊断", announcements: "公告管理", pricing: "模型定价", settings: "工作空间设置", agent: "Agent 管理", deployment: "部署配置" };
 const siteTitle = () => document.documentElement.dataset.siteTitle || "API Share";
-const tabIcons = { dashboard: "grid", keys: "key", upstreams: "layers", models: "spark", proxies: "link", logs: "activity", announcements: "megaphone", pricing: "wallet", settings: "sliders", deployment: "shield" };
+const tabIcons = { dashboard: "grid", keys: "key", upstreams: "layers", models: "spark", proxies: "link", logs: "activity", announcements: "megaphone", pricing: "wallet", settings: "sliders", agent: "token", deployment: "shield" };
 document.body.classList.toggle("sidebar-collapsed", localStorage.getItem("apishare_sidebar_collapsed") === "true");
 document.querySelectorAll(".tab").forEach((button) => {
   button.title = tabNames[button.dataset.tab];
@@ -181,6 +181,7 @@ function showLogin() {
   $("appView").classList.add("hidden");
   document.querySelector(".skip-link").classList.add("hidden");
   dismissNewKey();
+  if (typeof clearAgentManagementSecret === "function") clearAgentManagementSecret();
   toggleSidebar(false);
   clearDeploymentPasswords();
   $("proxyPassword").value = "";
@@ -277,6 +278,7 @@ async function switchTab(name, updateHistory = true) {
   if (updateHistory && location.hash !== hash) history.pushState(null, "", hash);
   toggleSidebar(false);
   if (name !== "keys") dismissNewKey();
+  if (name !== "agent" && typeof clearAgentManagementSecret === "function") clearAgentManagementSecret();
   if (!detailID && !editorIsOpen()) cancelCoreLogin();
   await loadCurrentTab();
   if (detailID && (!editorIsOpen() || editProbe.id !== Number(detailID))) openEditUpstream(Number(detailID));
@@ -292,6 +294,7 @@ async function loadCurrentTab() {
   if (activeTab === "announcements") return loadAnnouncements();
   if (activeTab === "pricing") return loadPricing();
   if (activeTab === "settings") return loadSettings();
+  if (activeTab === "agent") return typeof loadAgentManagement === "function" ? loadAgentManagement() : Promise.resolve();
   if (activeTab === "deployment") return loadDeployment();
 }
 async function refreshCurrent() {

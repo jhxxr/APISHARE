@@ -147,6 +147,8 @@ func registerAdminRoutes(r *gin.Engine) {
 	registerClientStatsRoutes(auth)
 	registerSiteBrandingAdmin(auth)
 	registerXAuthAdminRoutes(auth)
+	registerAgentKeyAdminRoutes(auth)
+	registerAgentPromptAdminRoutes(auth)
 	registerAgentPurgeAdminRoutes(auth)
 	registerAdminRequestRedactionRoutes(auth)
 	registerWebSearchAdminRoutes(auth)

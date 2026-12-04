@@ -125,6 +125,7 @@ func newRouter() *gin.Engine {
 	v1beta.Use(corsV1(), keyAuth(), trackRequestClient(), keyRateLimit())
 	v1beta.POST("/models/*action", relayHandler(FormatGemini, false))
 
+	registerAgentOpsRoutes(r)
 	registerAdmin(r)
 	registerPublic(r)
 

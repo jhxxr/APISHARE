@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="static/pricing.css">
   <link rel="stylesheet" href="static/cliproxy.css">
   <link rel="stylesheet" href="static/cliproxy-cards.css">
+  <link rel="stylesheet" href="static/agent-management.css">
   <link rel="stylesheet" href="/public/static/model-icons.css">
 </head>
 <body class="admin-console">
@@ -90,6 +91,7 @@
         <button data-tab="pricing" class="tab"><svg class="icon" aria-hidden="true"><use href="#i-wallet"/></svg><span>模型定价</span></button>
         <button data-tab="announcements" class="tab"><svg class="icon"><use href="#i-megaphone"/></svg><span>公告管理</span></button>
         <button data-tab="settings" class="tab"><svg class="icon"><use href="#i-sliders"/></svg><span>工作空间设置</span></button>
+        <button data-tab="agent" class="tab"><svg class="icon"><use href="#i-token"/></svg><span>Agent 管理</span></button>
         <button data-tab="deployment" class="tab"><svg class="icon"><use href="#i-shield"/></svg><span>部署配置</span></button>
       </nav>
       <div class="sidebar-bottom">
@@ -430,6 +432,37 @@
           <div class="card-block password-card"><div><h2>管理员访问</h2><p>在部署配置中管理登录密码与后台入口。</p></div><button type="button" class="btn ghost" onclick="switchTab('deployment')">管理部署配置 <svg class="icon"><use href="#i-arrow"/></svg></button></div>
         </section>
 
+        <section id="tab-agent" class="panel hidden">
+          <div class="page-heading"><div><h1>Agent 管理</h1><p>创建管理密钥，并安全复制 Agent API 的完整提示词。</p></div><button type="button" class="btn ghost" onclick="refreshCurrent()"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg> 刷新</button></div>
+          <div class="agent-management-grid">
+            <section class="card-block agent-management-card" aria-labelledby="agentManagementCreateTitle">
+              <div class="section-heading"><span class="section-icon"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg></span><div><h2 id="agentManagementCreateTitle">创建管理密钥</h2><p>仅在此页面显示一次明文。默认只授予读取概览所需的 <code>ops:read</code>。</p></div></div>
+              <form id="agentManagementKeyForm" class="agent-management-form">
+                <label class="field"><span>密钥名称 <span class="required">*</span></span><input id="agentManagementKeyName" maxlength="100" autocomplete="off" placeholder="例如：可信运维助手" required><small>最多 100 个字符。名称只用于后台识别，不会出现在 Agent API 请求中。</small></label>
+                <div class="field"><span>权限范围</span><div class="agent-scope-choice-list">
+                  <div class="agent-scope-required"><span class="badge on">必选</span><span><strong>ops:read</strong><small>读取健康、概览、上游与基础运行信息。</small></span></div>
+                  <label class="agent-scope-choice"><input id="agentManagementScope_logs_read" type="checkbox"><span><strong>logs:read</strong><small>读取调用日志与追踪详情，可能包含运营数据。</small></span></label>
+                  <label class="agent-scope-choice"><input id="agentManagementScope_probe_run" type="checkbox"><span><strong>probe:run</strong><small>执行上游探测和模型测试，可能产生上游请求。</small></span></label>
+                  <label class="agent-scope-choice"><input id="agentManagementScope_upstream_recover" type="checkbox"><span><strong>upstream:recover</strong><small>重置上游冷却状态，属于变更运行状态的权限。</small></span></label>
+                </div></div>
+                <p class="agent-management-note risk"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>权限越多，Agent 可读取或改变的范围越大。只给可信工具最小权限；管理令牌一旦泄露，请立即停用或删除。</span></p>
+                <div class="form-actions"><button type="submit" id="agentManagementCreateButton" class="btn"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>生成管理密钥</button></div>
+              </form>
+              <div id="agentManagementNewKey" class="agent-management-new-key hidden" role="status" aria-live="polite"><div><h2>新密钥已生成</h2><p>明文只在当前页面内存中保留，关闭此区域、离开页面或退出登录后会清空。</p></div><button id="agentManagementDismissKey" type="button" class="icon-btn" aria-label="关闭新密钥区域"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><code id="agentManagementToken" class="agent-management-token"></code><p class="agent-secret-warning">下面的 AI 接入提示词包含敏感管理凭证，只能交给你信任的 AI。不要把它粘贴到公开聊天、工单或日志中。</p><div class="agent-management-secret-actions"><button id="agentManagementCopyToken" type="button" class="btn ghost"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制管理密钥</button><button id="agentManagementCopyBootstrap" type="button" class="btn"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制 AI 接入提示词（含密钥）</button></div></div>
+            </section>
+            <section class="card-block agent-management-card" aria-labelledby="agentManagementPromptTitle">
+              <div class="section-heading"><span class="section-icon"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg></span><div><h2 id="agentManagementPromptTitle">Agent API 提示词</h2><p id="agentManagementPromptStatus" role="status">正在读取后台提示词…</p></div></div>
+              <div class="agent-api-meta"><div><span>API Base URL</span><code id="agentManagementAPIBase">正在加载…</code></div><div><span>提示词端点（必须带令牌）</span><code id="agentManagementPromptEndpoint">正在加载…</code></div></div>
+              <p class="agent-management-note"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span>Agent endpoint 不依赖后台登录 Cookie。调用 <code>GET /prompt</code>、<code>GET /health</code>、<code>GET /overview</code>、<code>GET /upstreams</code>、<code>GET /logs</code>、<code>GET /traces/:trace_id</code>、<code>POST /upstreams/:id/probe</code>、<code>POST /upstreams/:id/model-test</code>、<code>POST /upstreams/:id/cooldown:reset</code> 时，始终使用 <code>Authorization: Bearer &lt;管理密钥&gt;</code>。</span></p>
+              <pre id="agentManagementCallExample" class="agent-call-example" aria-label="Agent API 调用示例">正在加载调用示例…</pre>
+              <button id="agentManagementCopyPrompt" type="button" class="btn ghost" disabled><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制完整提示词（不含密钥）</button>
+              <details class="agent-prompt-preview"><summary>预览完整提示词</summary><pre id="agentManagementPromptPreview"></pre></details>
+            </section>
+          </div>
+          <section class="card-block list-card agent-management-list" aria-labelledby="agentManagementListTitle"><div class="list-toolbar"><div class="list-title"><h2 id="agentManagementListTitle">管理密钥列表</h2><span id="agentManagementKeyCount" class="count-pill">—</span></div><span class="muted">列表只显示前缀和元数据，不会返回明文</span></div><div class="table-wrap"><table id="agentManagementKeysTable" class="tbl agent-management-table"><thead><tr><th scope="col">名称 / 前缀</th><th scope="col">权限范围</th><th scope="col">状态</th><th scope="col">创建时间</th><th scope="col">最后使用</th><th scope="col" class="actions-heading">操作</th></tr></thead><tbody><tr><td colspan="6" class="table-message">正在加载管理密钥…</td></tr></tbody></table></div></section>
+          <div class="inline-note"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><span>复制按钮只在点击后读取当前内存中的内容。完整提示词会自动加上当前部署的 <code>location.origin</code> 和 <code>api_base_path</code>；含密钥的短 bootstrap 只让 AI 去同源 <code>/prompt?format=text</code> 获取说明。</span></div>
+        </section>
+
         <section id="tab-deployment" class="panel hidden">
           <div class="page-heading deployment-heading"><div><span class="eyebrow">DEPLOYMENT CONFIGURATION</span><h1 id="deploymentTitle">部署配置</h1><p id="deploymentDescription">设置管理员密码与专属后台入口。</p></div><span class="deployment-badge"><svg class="icon"><use href="#i-check"/></svg> 服务已部署</span></div>
           <div id="deploymentWelcome" class="deployment-welcome hidden"><span class="section-icon"><svg class="icon"><use href="#i-shield"/></svg></span><div><strong>欢迎使用 API Share</strong><p>先设置登录密码和后台路径。完成后，即可添加上游服务并分发 API 密钥。</p></div></div>
@@ -729,6 +762,7 @@
   <script src="static/pricing.js"></script>
   <script src="static/request-redaction.js"></script>
   <script src="static/app.js"></script>
+  <script src="static/agent-management.js"></script>
   <script src="static/upstream-keys.js"></script>
 </body>
 </html>

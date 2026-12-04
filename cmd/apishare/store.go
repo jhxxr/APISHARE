@@ -443,6 +443,9 @@ CREATE INDEX IF NOT EXISTS idx_log_key_daily ON call_log_key_daily(key_id, day);
 	if err := migrateRequestClientSchema(); err != nil {
 		return err
 	}
+	if err := migrateAgentKeySchema(); err != nil {
+		return err
+	}
 	if err := migrateAgentPurgeSchema(); err != nil {
 		return err
 	}
