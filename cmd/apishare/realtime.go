@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"apishare/internal/requestredact"
@@ -155,6 +156,12 @@ func realtimeWebSocket(c *gin.Context) {
 		var err error
 		up, err = pickSessionUpstream(FormatOpenAIChat, model, skey, tried, triedKeys, true, nil)
 		if err != nil {
+			if errors.Is(err, errUpstreamAtCapacity) {
+				c.Header("Retry-After", "1")
+				c.Header("X-APISHARE-RateLimit-Source", "upstream-concurrency")
+				errJSON(c, http.StatusTooManyRequests, err.Error())
+				return
+			}
 			break
 		}
 		info = relayInfo{UpstreamID: up.ID, UpstreamName: up.Name, UpstreamModel: up.mapModel(model), requestRedaction: &receipt}
@@ -232,7 +239,7 @@ func realtimeWebSocket(c *gin.Context) {
 	duration := time.Duration(networkEnvInt("REALTIME_MAX_DURATION_SEC", 3600, 1, 86400)) * time.Second
 	ctx, cancel := context.WithTimeout(c.Request.Context(), duration)
 	defer cancel()
-	bridgeRealtime(ctx, c, ak, task, info, downstream, upstream)
+	bridgeRealtime(ctx, c, ak, task, up, info, downstream, upstream)
 }
 
 type realtimeExit struct {
@@ -255,9 +262,23 @@ func realtimeWrite(ctx context.Context, conn *websocket.Conn, kind websocket.Mes
 	return conn.Write(ctx, kind, body)
 }
 
-func bridgeRealtime(ctx context.Context, c *gin.Context, ak ApiKey, task *relayTask, info relayInfo, downstream, upstream *websocket.Conn) {
+func bridgeRealtime(ctx context.Context, c *gin.Context, ak ApiKey, task *relayTask, up *Upstream, info relayInfo, downstream, upstream *websocket.Conn) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var leaseMu sync.Mutex
+	var turnRelease func()
+	var turnResponseID, turnEventID string
+	releaseTurn := func() {
+		leaseMu.Lock()
+		release := turnRelease
+		turnRelease = nil
+		turnResponseID, turnEventID = "", ""
+		leaseMu.Unlock()
+		if release != nil {
+			release()
+		}
+	}
+	defer releaseTurn() // Both pumps have exited before this final safety net.
 	exits := make(chan realtimeExit, 2)
 	go func() {
 		for {
@@ -265,7 +286,8 @@ func bridgeRealtime(ctx context.Context, c *gin.Context, ak ApiKey, task *relayT
 			if err == nil && kind == websocket.MessageText {
 				body, err = mapRealtimeClientEvent(body, task.model, info.UpstreamModel)
 				var event struct {
-					Type string `json:"type"`
+					Type    string `json:"type"`
+					EventID string `json:"event_id"`
 				}
 				_ = json.Unmarshal(body, &event)
 				if err == nil && (event.Type == "response.create" || event.Type == "session.update" || event.Type == "input_audio_buffer.commit") {
@@ -276,6 +298,37 @@ func bridgeRealtime(ctx context.Context, c *gin.Context, ak ApiKey, task *relayT
 					_ = realtimeWrite(ctx, downstream, websocket.MessageText, errorBody)
 					exits <- realtimeExit{err: websocket.CloseError{Code: websocket.StatusPolicyViolation}}
 					return
+				}
+				if event.Type == "response.create" {
+					// A long-lived socket must see hot cap edits on its next turn.
+					// Copy limits only: authentication/egress belong to its handshake.
+					limits := *up
+					if current, err := cachedRoutingUpstream(up.ID); err == nil {
+						limits.MaxConcurrency = current.MaxConcurrency
+						for _, key := range current.APIKeys {
+							if key.ID == up.selectedKeyID {
+								limits.selectedKeyConcurrency = key.MaxConcurrency
+								break
+							}
+						}
+					}
+					leaseMu.Lock()
+					acquireErr := errUpstreamAtCapacity
+					if turnRelease == nil {
+						turnRelease, acquireErr = limits.acquireConcurrency()
+						if acquireErr == nil {
+							turnResponseID, turnEventID = "", event.EventID
+						}
+					}
+					leaseMu.Unlock()
+					if acquireErr != nil {
+						errorBody, _ := json.Marshal(map[string]any{"type": "error", "error": map[string]any{"type": "rate_limit_error", "code": "upstream_concurrency_limit", "message": errUpstreamAtCapacity.Error()}})
+						if writeErr := realtimeWrite(ctx, downstream, websocket.MessageText, errorBody); writeErr != nil {
+							exits <- realtimeExit{err: writeErr}
+							return
+						}
+						continue // Explicit local rejection; never silently discard input.
+					}
 				}
 			}
 			if err == nil {
@@ -289,6 +342,7 @@ func bridgeRealtime(ctx context.Context, c *gin.Context, ak ApiKey, task *relayT
 	}()
 	go func() {
 		seen := map[string]bool{}
+		terminalSeen := map[string]bool{}
 		// 每轮 response.done 记一次日志，耗时按上一轮结束到本轮结束计算。
 		turnStart := info.startedAt
 		if turnStart.IsZero() {
@@ -298,6 +352,46 @@ func bridgeRealtime(ctx context.Context, c *gin.Context, ak ApiKey, task *relayT
 			kind, body, err := realtimeRead(ctx, upstream)
 			var permissionErr error
 			if err == nil && kind == websocket.MessageText {
+				var event struct {
+					Type     string `json:"type"`
+					Response struct {
+						ID string `json:"id"`
+					} `json:"response"`
+					Error struct {
+						EventID string `json:"event_id"`
+					} `json:"error"`
+				}
+				_ = json.Unmarshal(body, &event)
+				leaseMu.Lock()
+				if event.Type == "response.created" && turnRelease != nil && turnResponseID == "" && !terminalSeen[event.Response.ID] {
+					turnResponseID = event.Response.ID
+				}
+				id, terminal := realtimeTerminalEvent(body)
+				// Late/duplicate receipts and errors for unrelated control events
+				// must not free a newer turn's lease on this same socket.
+				matches := id == "" || turnResponseID == "" || id == turnResponseID
+				if event.Type == "error" && event.Error.EventID != "" && turnEventID != "" && event.Error.EventID != turnEventID {
+					matches = false
+				}
+				var release func()
+				if terminal && matches && (id == "" || !terminalSeen[id]) {
+					if id == "" {
+						id = turnResponseID
+					}
+					release, turnRelease = turnRelease, nil
+					turnResponseID, turnEventID = "", ""
+				}
+				leaseMu.Unlock()
+				if release != nil {
+					release()
+				}
+				if terminal && id != "" && !terminalSeen[id] {
+					if len(terminalSeen) >= 65536 {
+						exits <- realtimeExit{fromUpstream: true, err: websocket.CloseError{Code: websocket.StatusPolicyViolation}}
+						return
+					}
+					terminalSeen[id] = true
+				}
 				if id, usage, ok := realtimeEventUsage(body); ok && !seen[id] {
 					if len(seen) >= 65536 {
 						exits <- realtimeExit{fromUpstream: true, err: websocket.CloseError{Code: websocket.StatusPolicyViolation}}
@@ -341,6 +435,7 @@ func bridgeRealtime(ctx context.Context, c *gin.Context, ak ApiKey, task *relayT
 	_ = upstream.CloseNow()
 	_ = downstream.CloseNow()
 	<-exits
+	releaseTurn()
 	if code != websocket.StatusNormalClosure && code != websocket.StatusGoingAway && code != websocket.StatusPolicyViolation {
 		info.DurationMS = info.elapsedMS()
 		insertFailureLog(ak, info, task, 502, "Realtime connection interrupted")
@@ -379,6 +474,29 @@ func mapRealtimeClientEvent(body []byte, model, mapped string) ([]byte, error) {
 		return body, nil
 	}
 	return json.Marshal(event)
+}
+
+// Turn admission must not depend on billing usage. Realtime always ends a
+// generated response with response.done (including failed/cancelled/incomplete
+// statuses); accept explicit terminal variants used by compatible providers too.
+// A provider error also ends a rejected create. Transport exits release the slot
+// after both pumps stop, even if no terminal event/usage was ever delivered.
+func realtimeTerminalEvent(body []byte) (string, bool) {
+	var event struct {
+		Type     string `json:"type"`
+		Response struct {
+			ID string `json:"id"`
+		} `json:"response"`
+	}
+	if json.Unmarshal(body, &event) != nil {
+		return "", false
+	}
+	switch event.Type {
+	case "response.done", "response.failed", "response.cancelled", "response.canceled", "response.incomplete", "response.completed", "error":
+		return event.Response.ID, true
+	default:
+		return "", false
+	}
 }
 
 func realtimeEventUsage(body []byte) (string, upstreamUsage, bool) {

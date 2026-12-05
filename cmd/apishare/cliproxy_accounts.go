@@ -206,6 +206,23 @@ func registerCLIProxyAccountRoutes(group *gin.RouterGroup) {
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
 		defer cancel()
+		// Account selection belongs to the SDK pool, but inference still shares
+		// the pool upstream's cap with ordinary relay and model-test requests.
+		if poolID := requestCLIProxyPoolID(c); poolID != 0 {
+			up, err := dbGetUpstream(poolID)
+			if err != nil {
+				c.JSON(404, gin.H{"error": "账号池上游不存在"})
+				return
+			}
+			release, err := up.acquireConcurrency()
+			if err != nil {
+				c.Header("Retry-After", "1")
+				c.Header("X-APISHARE-RateLimit-Source", "upstream-concurrency")
+				c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})
+				return
+			}
+			defer release()
+		}
 		var result cliproxy.AccountTest
 		if err := manager.Client().Do(ctx, http.MethodPost, "/apishare/test", gin.H{"id": id, "model": request.Model}, &result); err != nil {
 			c.JSON(502, gin.H{"error": fmt.Sprintf("账号测试未完成：%s", err)})

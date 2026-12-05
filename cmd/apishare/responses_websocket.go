@@ -67,18 +67,39 @@ type responsesWSEvent struct {
 }
 
 type responsesWSTurn struct {
-	key         ApiKey
-	task        relayTask
-	info        relayInfo
-	streamID    string
-	eventID     string
-	responseID  string
-	warmup      bool
-	limit       *keyLimit
-	failedAt    time.Time
-	failStatus  int
-	failDetail  string
-	localReject bool
+	key              ApiKey
+	task             relayTask
+	info             relayInfo
+	release          func()
+	releaseOnce      sync.Once
+	limitReleaseOnce sync.Once
+	streamID         string
+	eventID          string
+	responseID       string
+	warmup           bool
+	limit            *keyLimit
+	failedAt         time.Time
+	failStatus       int
+	failDetail       string
+	localReject      bool
+}
+
+// Return upstream capacity as soon as the turn finishes.
+func (turn *responsesWSTurn) releaseUpstream() {
+	turn.releaseOnce.Do(func() {
+		if turn.release != nil {
+			turn.release()
+		}
+	})
+}
+
+// Keep the client slot until settlement completes, including on teardown.
+func (turn *responsesWSTurn) releaseClientSlot() {
+	turn.limitReleaseOnce.Do(func() {
+		if turn.limit != nil {
+			turn.limit.release()
+		}
+	})
 }
 
 type responsesWSSession struct {
@@ -415,8 +436,16 @@ func (s *responsesWSSession) run(ctx context.Context, downstream *websocket.Conn
 		}
 		if upstream == nil {
 			var err error
-			upstream, err = s.dial(ctx, model, &turn.task)
+			upstream, err = s.dial(ctx, model, &turn.task, turn)
 			if err != nil {
+				if errors.Is(err, errUpstreamAtCapacity) {
+					turn.localReject = true
+					_ = s.finish(turn, nil, http.StatusTooManyRequests, errUpstreamAtCapacity.Error())
+					if err := writeResponsesWSError(ctx, downstream, &request, http.StatusTooManyRequests, "upstream_concurrency_limit", errUpstreamAtCapacity.Error()); err != nil {
+						return
+					}
+					continue
+				}
 				var redactErr *requestredact.Error
 				if errors.As(err, &redactErr) {
 					receipt := turn.task.requestRedactionReceipt.rejected("headers", err)
@@ -440,6 +469,18 @@ func (s *responsesWSSession) run(ctx context.Context, downstream *websocket.Conn
 			responsesWSPings(ctx, upstream, failures, &group)
 		}
 		turn.info.UpstreamID, turn.info.UpstreamName, turn.info.UpstreamModel = s.up.ID, s.up.Name, s.up.mapModel(model)
+		if turn.release == nil {
+			release, admissionErr := s.up.acquireConcurrency()
+			if admissionErr != nil {
+				turn.localReject = true
+				_ = s.finish(turn, nil, http.StatusTooManyRequests, errUpstreamAtCapacity.Error())
+				if err := writeResponsesWSError(ctx, downstream, &request, http.StatusTooManyRequests, "upstream_concurrency_limit", errUpstreamAtCapacity.Error()); err != nil {
+					return
+				}
+				continue
+			}
+			turn.release = release
+		}
 		if request.Model != turn.info.UpstreamModel {
 			body = replaceModelInBody(body, turn.info.UpstreamModel)
 		}
@@ -533,7 +574,7 @@ func writeResponsesWSError(ctx context.Context, conn *websocket.Conn, request *r
 	return realtimeWrite(ctx, conn, websocket.MessageText, body)
 }
 
-func (s *responsesWSSession) dial(ctx context.Context, model string, task *relayTask) (*websocket.Conn, error) {
+func (s *responsesWSSession) dial(ctx context.Context, model string, task *relayTask, turn *responsesWSTurn) (*websocket.Conn, error) {
 	tried := make(map[int64]bool)
 	triedKeys := make(map[string]bool)
 	if agentPurgeAppliesToModel(task) {
@@ -546,6 +587,9 @@ func (s *responsesWSSession) dial(ctx context.Context, model string, task *relay
 	for attempt := 0; attempt <= getSettings().Retry; attempt++ {
 		up, err := pickSessionUpstream(FormatOpenAIResponse, model, key, tried, triedKeys, true, nil)
 		if err != nil {
+			if errors.Is(lastErr, errUpstreamAtCapacity) {
+				return nil, lastErr
+			}
 			return nil, err
 		}
 		s.up = up
@@ -565,17 +609,29 @@ func (s *responsesWSSession) dial(ctx context.Context, model string, task *relay
 		if err := checkRedactionHeaders(task.requestRedaction, up, s.c.Request.Header, headers); err != nil {
 			return nil, err
 		}
+		release, admissionErr := up.acquireConcurrency()
+		if admissionErr != nil {
+			if up.selectedKeyID == "" || up.upstreamAtCapacity() {
+				tried[up.ID] = true
+			}
+			// pickSessionUpstream already marked the selected credential tried;
+			// a key-level race must not exclude other keys in the same supplier.
+			lastErr = admissionErr
+			continue
+		}
 		dialCtx, cancel := context.WithTimeout(ctx, relayNetwork.DialTimeout)
 		start := time.Now()
 		conn, response, err := websocket.Dial(dialCtx, upstreamURL(up.BaseURL, "/v1/responses"), &websocket.DialOptions{HTTPClient: client, HTTPHeader: headers})
 		cancel()
 		if err == nil {
 			conn.SetReadLimit(maxBodyBytes)
+			turn.release = release
 			affinitySet(key, up.ID)
 			up.markRelaySuccess(start)
 			return conn, nil
 		}
 		lastErr = err
+		release()
 		if response != nil && response.Body != nil {
 			_ = response.Body.Close()
 		}
@@ -671,6 +727,8 @@ func (s *responsesWSSession) admit(model string, request *responsesWSRequest) (*
 			current.Type != s.up.Type || current.ProxyID != s.up.ProxyID || current.HeaderOverrides != s.up.HeaderOverrides {
 			return nil, 503, "upstream configuration changed; reconnect before continuing"
 		}
+		// Apply hot limit edits to the next turn without resetting active leases.
+		s.up = current
 	}
 	if len(s.pending) >= responsesWSMaxPending {
 		return nil, 429, "too many pending Responses requests"
@@ -925,6 +983,8 @@ func responsesWSProviderStatus(status int, problem responsesWSProviderError) int
 }
 
 func (s *responsesWSSession) finish(turn *responsesWSTurn, rawUsage json.RawMessage, status int, detail string) error {
+	defer turn.releaseClientSlot()
+	turn.releaseUpstream()
 	for i, pending := range s.pending {
 		if pending == turn {
 			copy(s.pending[i:], s.pending[i+1:])
@@ -937,7 +997,6 @@ func (s *responsesWSSession) finish(turn *responsesWSTurn, rawUsage json.RawMess
 	if turn.responseID != "" {
 		s.seen[turn.responseID] = true
 	}
-	defer turn.limit.release()
 	turn.task.markClientRecorded()
 	turn.info.DurationMS = turn.info.elapsedMS()
 	var usageObject map[string]any

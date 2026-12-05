@@ -85,7 +85,8 @@ function upstreamCooldownSummary(item) {
 }
 function upstreamScheduleHTML(item) {
   const cd = upstreamCooldownSummary(item);
-  return '<button class="upstream-schedule" onclick="openUpstreamSection(' + item.id + ',\'editorRouting\')" title="' + esc("编辑优先级、权重与错误冷却 · " + cd.title) + '">P' + (Number(item.priority) || 0) + ' · W' + upstreamWeight(item) + (cd.short ? ' · ' + esc(cd.short) : '') + '</button>';
+  const concurrency = Number(item.max_concurrency) || 0;
+  return '<button class="upstream-schedule" onclick="openUpstreamSection(' + item.id + ',\'editorRouting\')" title="' + esc("编辑优先级、权重与错误冷却 · " + cd.title) + '">P' + (Number(item.priority) || 0) + ' · W' + upstreamWeight(item) + (cd.short ? ' · ' + esc(cd.short) : '') + (concurrency ? ' · 并发 ≤ ' + concurrency : '') + '</button>';
 }
 function upstreamMenuButton(item) {
   return '<button class="icon-btn upstream-more" onclick="showUpstreamMenu(' + item.id + ', this)" aria-label="' + esc(item.name) + '的更多操作" aria-haspopup="true" aria-expanded="false">' + icon("more") + '</button>';

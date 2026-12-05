@@ -171,6 +171,13 @@ func testUpstreamModel(ctx context.Context, up *Upstream, model, message string,
 	if err != nil {
 		return nil, 0, err
 	}
+	// Administrator inference probes consume the same upstream/key capacity
+	// as relayed inference, without changing production health or affinity.
+	release, err := up.acquireConcurrency()
+	if err != nil {
+		return nil, http.StatusTooManyRequests, err
+	}
+	defer release()
 	resp, err := client.Do(req)
 	if err == nil && up.Type == "cline" {
 		resp, err = retryClineUnauthorized(client, req, resp, up)

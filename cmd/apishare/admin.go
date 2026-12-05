@@ -555,6 +555,7 @@ func registerAdminRoutes(r *gin.Engine) {
 			CooldownThreshold  *int                  `json:"cooldown_threshold"`
 			CooldownSeconds    *int                  `json:"cooldown_seconds"`
 			CooldownMaxSeconds *int                  `json:"cooldown_max_seconds"`
+			MaxConcurrency     *int                  `json:"max_concurrency"`
 		}
 		if c.BindJSON(&req) != nil {
 			return
@@ -630,6 +631,13 @@ func registerAdminRoutes(r *gin.Engine) {
 		}
 		if req.Weight != nil {
 			u.Weight = *req.Weight
+		}
+		if req.MaxConcurrency != nil {
+			u.MaxConcurrency = *req.MaxConcurrency
+		}
+		if err := validateUpstreamConcurrency(u.MaxConcurrency); err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return
 		}
 		if req.CooldownDisabled != nil {
 			u.CooldownDisabled = *req.CooldownDisabled

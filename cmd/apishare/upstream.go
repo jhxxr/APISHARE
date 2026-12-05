@@ -240,6 +240,7 @@ func pickUpstream(format clientFormat, model string, exclude map[int64]bool, nat
 	var candidates [32]int
 	best := candidates[:0]
 	total := 0
+	capacity := false
 	var limited *openCodeRateLimitError
 	bestPriority := int(^uint(0) >> 1)
 	bestTier := 99
@@ -267,6 +268,10 @@ func pickUpstream(format clientFormat, model string, exclude map[int64]bool, nat
 			}
 		}
 		if !u.availableForRelay(model) {
+			continue
+		}
+		if u.concurrencyAtCapacity(model) {
+			capacity = true
 			continue
 		}
 		var tier int
@@ -314,6 +319,9 @@ func pickUpstream(format clientFormat, model string, exclude map[int64]bool, nat
 		total += u.Weight
 	}
 	if len(best) == 0 {
+		if capacity {
+			return nil, errUpstreamAtCapacity
+		}
 		if limited != nil {
 			return nil, limited
 		}

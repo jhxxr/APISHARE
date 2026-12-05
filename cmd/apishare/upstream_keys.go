@@ -17,23 +17,25 @@ import (
 // A nil proxy inherits the supplier's default. An explicit zero uses the
 // deployment's environment, just like proxy_id=0 on a single-key upstream.
 type UpstreamCredential struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	APIKey   string `json:"api_key"`
-	ProxyID  *int64 `json:"proxy_id"`
-	Disabled bool   `json:"disabled"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	APIKey         string `json:"api_key"`
+	ProxyID        *int64 `json:"proxy_id"`
+	Disabled       bool   `json:"disabled"`
+	MaxConcurrency int    `json:"max_concurrency"`
 }
 
 type upstreamCredentialView struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	APIKey        string `json:"api_key"`
-	KeyMasked     string `json:"key_masked"`
-	ProxyID       *int64 `json:"proxy_id"`
-	Disabled      bool   `json:"disabled"`
-	Healthy       bool   `json:"healthy"`
-	Fails         int    `json:"fails"`
-	CooldownUntil string `json:"cooldown_until,omitempty"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	APIKey         string `json:"api_key"`
+	KeyMasked      string `json:"key_masked"`
+	ProxyID        *int64 `json:"proxy_id"`
+	Disabled       bool   `json:"disabled"`
+	MaxConcurrency int    `json:"max_concurrency"`
+	Healthy        bool   `json:"healthy"`
+	Fails          int    `json:"fails"`
+	CooldownUntil  string `json:"cooldown_until,omitempty"`
 }
 
 func (up *Upstream) credentialViews() []upstreamCredentialView {
@@ -46,7 +48,7 @@ func (up *Upstream) credentialViews() []upstreamCredentialView {
 			until = limit.until
 		}
 		view := upstreamCredentialView{ID: key.ID, Name: key.Name, KeyMasked: maskKey(key.APIKey), ProxyID: key.ProxyID,
-			Disabled: key.Disabled, Healthy: !key.Disabled && selected.credentialAvailable(""), Fails: selected.relayFailures()}
+			MaxConcurrency: key.MaxConcurrency, Disabled: key.Disabled, Healthy: !key.Disabled && selected.credentialAvailable(""), Fails: selected.relayFailures()}
 		if !up.CooldownDisabled && time.Now().Before(until) {
 			view.CooldownUntil = until.UTC().Format(time.RFC3339)
 		}
@@ -56,6 +58,9 @@ func (up *Upstream) credentialViews() []upstreamCredentialView {
 }
 
 func (up *Upstream) normalizeAPIKeys(previous *Upstream) error {
+	if err := validateUpstreamConcurrency(up.MaxConcurrency); err != nil {
+		return err
+	}
 	if up.KeyProxyMode != "" && up.KeyProxyMode != "shared" && up.KeyProxyMode != "individual" {
 		return errors.New("密钥代理模式必须为 shared 或 individual")
 	}
@@ -82,6 +87,9 @@ func (up *Upstream) normalizeAPIKeys(previous *Upstream) error {
 	up.APIKeys = append([]UpstreamCredential(nil), up.APIKeys...)
 	for i := range up.APIKeys {
 		key := &up.APIKeys[i]
+		if err := validateUpstreamConcurrency(key.MaxConcurrency); err != nil {
+			return fmt.Errorf("第 %d 把密钥：%w", i+1, err)
+		}
 		key.ID, key.Name, key.APIKey = strings.TrimSpace(key.ID), strings.TrimSpace(key.Name), strings.TrimSpace(key.APIKey)
 		if key.ID == "" {
 			key.ID = randHex(12)
@@ -137,6 +145,9 @@ func (up *Upstream) validateAPIKeyProxies(previous *Upstream) error {
 func (up *Upstream) withAPIKey(key UpstreamCredential) *Upstream {
 	copy := *up
 	copy.APIKey, copy.selectedKeyID = key.APIKey, key.ID
+	// Capture the selected limit by value: the APIKeys slice is shared by
+	// immutable routing snapshots and must never be mutated on the relay path.
+	copy.selectedKeyConcurrency = key.MaxConcurrency
 	if up.KeyProxyMode == "individual" && key.ProxyID != nil {
 		copy.ProxyID = *key.ProxyID
 	}
@@ -267,7 +278,7 @@ func (up *Upstream) selectAPIKey(skey, model string, tried map[string]bool) *Ups
 	var choices []*Upstream
 	for _, key := range up.APIKeys {
 		selected := up.withAPIKey(key)
-		if key.Disabled || tried[selected.triedKey()] || !selected.credentialAvailable(up.mapModel(model)) {
+		if key.Disabled || tried[selected.triedKey()] || !selected.credentialAvailable(up.mapModel(model)) || selected.keyAtCapacity() {
 			continue
 		}
 		if key.ID == preferred {
@@ -295,12 +306,13 @@ func (up *Upstream) selectAPIKey(skey, model string, tried map[string]bool) *Ups
 // in the sticky supplier before moving to another supplier, within the existing
 // retry budget. Every selected copy carries the matching secret and egress.
 func pickSessionUpstream(format clientFormat, model, skey string, tried map[int64]bool, triedKeys map[string]bool, nativeOnly bool, request *canonReq) (*Upstream, error) {
+	capacity := false
 	for {
 		var up *Upstream
 		if skey != "" {
 			if id, ok := affinityGet(skey); ok && !tried[id] {
 				if candidate, err := cachedRoutingUpstream(id); err == nil && candidate.Enabled && candidate.Weight > 0 &&
-					candidate.servesModel(model) && candidate.availableForRelay(model) && (!nativeOnly || supportsNativeEndpoint(candidate, format)) {
+					candidate.servesModel(model) && candidate.availableForRelay(model) && !candidate.concurrencyAtCapacity(model) && (!nativeOnly || supportsNativeEndpoint(candidate, format)) {
 					up = candidate
 				}
 			}
@@ -309,11 +321,15 @@ func pickSessionUpstream(format clientFormat, model, skey string, tried map[int6
 			var err error
 			up, err = pickUpstream(format, model, tried, nativeOnly, request)
 			if err != nil {
+				if capacity {
+					return nil, errUpstreamAtCapacity
+				}
 				return nil, err
 			}
 		}
 		selected := up.selectAPIKey(skey, model, triedKeys)
 		if selected == nil {
+			capacity = capacity || up.concurrencyAtCapacity(model)
 			tried[up.ID] = true
 			continue
 		}

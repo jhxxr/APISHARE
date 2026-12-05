@@ -176,6 +176,9 @@ func audioHTTPHandler(c *gin.Context) {
 	for attempt := 0; attempt <= getSettings().Retry; attempt++ {
 		up, err := pickSessionUpstream(FormatOpenAIChat, request.model, skey, tried, triedKeys, true, nil)
 		if err != nil {
+			if lastErr == nil || errors.Is(err, errUpstreamAtCapacity) {
+				lastErr = err
+			}
 			break
 		}
 		upstreamModel := up.mapModel(request.model)
@@ -213,6 +216,11 @@ func audioHTTPHandler(c *gin.Context) {
 			}
 			continue
 		}
+		release, admissionErr := up.acquireConcurrency()
+		if admissionErr != nil {
+			lastErr = admissionErr
+			continue
+		}
 		start := time.Now()
 		info = relayInfo{UpstreamID: up.ID, UpstreamName: up.Name, UpstreamModel: upstreamModel, startedAt: start, requestRedaction: &receipt}
 		requestCtx, cancel := context.WithCancel(req.Context())
@@ -222,6 +230,7 @@ func audioHTTPHandler(c *gin.Context) {
 		if err != nil {
 			cancel()
 			info.DurationMS = info.elapsedMS()
+			release()
 			if c.Request.Context().Err() != nil {
 				recordRelayFailure(c, task, info, http.StatusBadGateway, c.Request.Context().Err(), ak.Key)
 				insertFailureLog(ak, info, task, http.StatusBadGateway, "client disconnected")
@@ -245,6 +254,7 @@ func audioHTTPHandler(c *gin.Context) {
 			resp.Body.Close()
 			cancel()
 			info.DurationMS = info.elapsedMS()
+			release()
 			if retryable {
 				up.markRelayFailure(resp.StatusCode, retryAfterHeader(resp.Header))
 			}
@@ -267,6 +277,7 @@ func audioHTTPHandler(c *gin.Context) {
 		info.DurationMS = time.Since(start).Milliseconds()
 		resp.Body.Close()
 		cancel()
+		release()
 		if err != nil && !c.Writer.Written() {
 			errJSON(c, http.StatusBadGateway, "audio upstream response interrupted")
 		}
@@ -289,6 +300,12 @@ func audioHTTPHandler(c *gin.Context) {
 		} else {
 			finalizeCall(c, ak, task, info, true, err, 0)
 		}
+		return
+	}
+	if errors.Is(lastErr, errUpstreamAtCapacity) {
+		c.Header("Retry-After", "1")
+		c.Header("X-APISHARE-RateLimit-Source", "upstream-concurrency")
+		errJSON(c, http.StatusTooManyRequests, errUpstreamAtCapacity.Error())
 		return
 	}
 	errJSON(c, http.StatusBadGateway, "no available audio upstream or upstream request failed")

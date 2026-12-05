@@ -306,6 +306,7 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 		var conversionErr error
 		upstreamAttempted := false
 		attempts := normalAttempts
+		capacityFallbackUsed := false
 
 		for i := 0; i < attempts; i++ {
 			if err := c.Request.Context().Err(); err != nil {
@@ -314,6 +315,10 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 			}
 			up, err := task.pickUpstream(skey, tried, triedKeys)
 			if err != nil {
+				if errors.Is(attemptErr, errUpstreamAtCapacity) || errors.Is(err, errUpstreamAtCapacity) {
+					attemptErr = errUpstreamAtCapacity
+					break
+				}
 				if attemptErr != nil && upstreamAttempted {
 					attemptErr = fmt.Errorf("%w; failover unavailable: %v", attemptErr, err)
 				} else if conversionErr != nil && !upstreamAttempted {
@@ -327,6 +332,21 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 			attemptWasFirstOutputFallback := firstOutputFallbackPending
 			previousInfo, previousErr := info, attemptErr
 			info, wrote, attemptErr = doRelay(c, up, task)
+			if errors.Is(attemptErr, errUpstreamAtCapacity) {
+				if up.selectedKeyID != "" {
+					triedKeys[up.triedKey()] = true
+				} else {
+					tried[up.ID] = true
+				}
+				// One local capacity reroute per network-attempt round. Routing
+				// also records tried suppliers/credentials, so none can repeat.
+				if capacityFallbackUsed {
+					break
+				}
+				capacityFallbackUsed = true
+				i--
+				continue
+			}
 			var redactErr *requestredact.Error
 			if errors.As(attemptErr, &redactErr) {
 				break
@@ -348,6 +368,7 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 			if attemptWasFirstOutputFallback {
 				firstOutputFallbackPending = false
 			}
+			capacityFallbackUsed = false
 			upstreamAttempted = true
 			var toolLimit *upstreamToolLimitError
 			if errors.As(attemptErr, &toolLimit) {
@@ -428,6 +449,10 @@ func finalizeCall(c *gin.Context, ak ApiKey, task *relayTask, info relayInfo, wr
 		insertFailureLog(ak, info, task, status, summary)
 	}
 	if !wrote {
+		if errors.Is(lastErr, errUpstreamAtCapacity) {
+			writeUpstreamCapacity(c, task.format)
+			return
+		}
 		if (c.Request != nil && c.Request.Context().Err() != nil) || errors.Is(lastErr, errDownstreamWrite) {
 			recordFailure(http.StatusBadGateway, context.Canceled)
 			return
@@ -771,6 +796,11 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 		}
 	}
 
+	release, admissionErr := up.acquireConcurrency()
+	if admissionErr != nil {
+		return info, false, admissionErr
+	}
+	defer release()
 	start := time.Now()
 	info.startedAt = start
 	// 总耗时覆盖整个转发过程（含流式输出），与只计到响应头的 LatencyMS 区分。
