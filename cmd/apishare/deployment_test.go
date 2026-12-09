@@ -168,6 +168,7 @@ func TestDeploymentValidationDoesNotMutateConfiguration(t *testing.T) {
 		{`{"current_password":"initial-test-password","new_password":"new-test-password-123","confirm_password":"new-test-password-123","admin_path":"api"}`, "admin_path"},
 		{`{"new_password":"new-test-password-123","confirm_password":"new-test-password-123","admin_path":"setup"}`, "admin_path"},
 		{`{"current_password":"initial-test-password","new_password":"new-test-password-123","confirm_password":"new-test-password-123","admin_path":"../escape"}`, "admin_path"},
+		{`{"new_password":"new-test-password-123","confirm_password":"new-test-password-123","admin_path":" /McP/ "}`, "admin_path"},
 		{`{"admin_path":123}`, ""},
 	} {
 		result := deploymentJSON(t, deploymentRequest(r, "PUT", "/setup/api/deployment", "", tc.body), 400)
@@ -193,6 +194,23 @@ func TestDeploymentValidationDoesNotMutateConfiguration(t *testing.T) {
 	for _, value := range []string{"/", "v1", "v1beta", "public", "healthz", "static", "setup", "SETUP", "API", "ab", "-ops", "foo/bar", "foo?bar", "foo#bar", "%2fops", strings.Repeat("a", 65)} {
 		if _, err := normalizeAdminPath(value); err == nil {
 			t.Errorf("reserved or malformed path accepted: %s", value)
+		}
+	}
+}
+
+func TestNormalizeAdminPathReservesMCPAfterNormalization(t *testing.T) {
+	for _, value := range []string{"mcp", "MCP", "McP", "/mcp", "/MCP/", "///mCp///", " \t/mCp/\r\n"} {
+		if path, err := normalizeAdminPath(value); err == nil || path != "" {
+			t.Errorf("reserved MCP path %q = %q, %v", value, path, err)
+		}
+	}
+	for _, tc := range []struct{ value, want string }{
+		{" /Ops_Console/ ", "/Ops_Console"},
+		{"///mcp-console///", "/mcp-console"},
+		{"MCP_ops", "/MCP_ops"},
+	} {
+		if path, err := normalizeAdminPath(tc.value); err != nil || path != tc.want {
+			t.Errorf("valid path %q = %q, %v; want %q", tc.value, path, err, tc.want)
 		}
 	}
 }

@@ -51,6 +51,7 @@ API Share 是一个用 Go 编写的 AI 网关。它统一接收 OpenAI Chat Comp
 - **可选请求脱敏（实验性）** — 默认关闭；个人控制台独立开关，普通 API Key 使用管理员策略，支持文本替换、试运行和处理回执。附件、远端历史、音频与 Realtime 等内容存在检查边界。[实现与覆盖范围](docs/REQUEST_REDACTION_DESIGN.md)
 - **计费与配额** — 每日同步 LiteLLM 价格库，支持每 Key 的 QPS、并发、共享额度与模型专属额度；另支持独立的上游总并发与上游每把密钥并发上限（默认 0 不限）。
 - **独立代理池** — 每个上游可单独绑定 HTTP / HTTPS / SOCKS5 / SOCKS5h 代理（均支持用户名密码），OpenCode 免费流量同样经所选代理出站；内置订阅账号池也可从同一代理池选择核心出站代理。代理列表可逐个测试连通性与延迟。
+- **MCP 运维与管理接入** — 固定 `/mcp` 提供独立管理 Bearer、最小权限运维工具，以及显式授权的上游 CRUD/真实模型获取、推理 API Key CRUD/轮换/模型专属额度管理；副作用统一 prepare/execute 两阶段操作；公开 `/llms.txt`、`/llms-full.txt`、`/agents.json` 仅作静态发现，不授予匿名工具权限。旧 `/api/agent/v1` 保留兼容，推理和后台配置 API 不变。[接入、安全边界与迁移](docs/AGENT_MCP.md)
 - **单二进制部署** — 纯 Go SQLite（WAL）与 `go:embed` 静态前端，无需 Redis、MySQL 或 Nginx。
 - **内置订阅账号池** — CLIProxyAPI SDK 随程序编译、默认启动，在现有后台完成 OAuth 登录、凭据导入与账号管理，核心版本随 API Share 发版更新。[使用与升级](docs/CLIPROXY.md)
 - **管理与监控** — 初始化向导、热重命名后台路径、公开状态页、自定义站点标题与图标、调用日志与速度指标；仪表盘提供实时 RPM、消费/请求趋势、缓存命中分析与密钥 / 模型 / 上游排行，并自动识别请求客户端，记录版本与 User-Agent，支持客户端筛选和长期用量统计。
@@ -167,6 +168,18 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 ## 🔌 客户端接入
 
+### 可信运维助手（MCP）
+
+MCP 与推理客户端使用不同身份。在后台「Agent 管理」创建独立 `apim-` 管理令牌，将其安全注入客户端本机环境变量 `APISHARE_MANAGEMENT_TOKEN`，不要粘贴到对话、提示词或配置文件。Codex 原生 HTTP MCP 配置：
+
+```toml
+[mcp_servers.apishare_ops]
+url = "https://your-gateway.example/mcp"
+bearer_token_env_var = "APISHARE_MANAGEMENT_TOKEN"
+```
+
+传输为 Streamable HTTP、仅 JSON 响应，无 SSE/持久会话；先 `initialize`、`tools/list`，副作用先 prepare，再在另行获得用户授权后 execute。**prepare 不是独立人工批准**，准备与幂等记录仅进程内，不跨重启或副本持久化；旧 REST POST 仍直接执行，不具备 MCP 两阶段保障。**升级前若后台路径已为 `/mcp`，须先在旧版本中改名**；新版本将该路径保留给 MCP，不自动迁移已有配置。默认仍只有 `ops:read`，旧 token 不自动升级；新建管理员 token 需显式勾选 `upstreams:read/write`、`keys:read/write`（实际 scope 分别为 `upstreams:read`、`upstreams:write`、`keys:read`、`keys:write`）。推理 key 创建/轮换成功 execute 会向可信客户端交付 `new_key`，勿写公开报告或日志；list/get/prepare 不泄露既有 key。完整启动、中文管理流程、curl 协议示例、工具映射与限制见 **[Agent MCP 文档](docs/AGENT_MCP.md)**，尚未覆盖的 OAuth/账号池/代理/费率/站点/部署等见 **[管理员能力覆盖清单](docs/MCP_ADMIN_COVERAGE.md)**，不宣称后台100% MCP 化。
+
 ### Claude Code
 
 ```bash
@@ -238,6 +251,8 @@ Claude Code 结构化输出、Codex 配置说明、Gemini 与 cURL 示例、音�
 |---|---|
 | [上游渠道与协议矩阵](docs/UPSTREAM_CHANNELS.md) | 入站 / 出站协议、路由优先级、Cline 与 OpenCode 渠道 |
 | [内置 CLIProxyAPI](docs/CLIPROXY.md) | 订阅账号、持久化数据、SDK 版本与随发行版升级 |
+| [Agent MCP 运维、管理与迁移](docs/AGENT_MCP.md) | 独立管理令牌、上游/key 管理中文流程、额度与凭据交付、两阶段/幂等边界、公开发现与 REST 兼容 |
+| [MCP 管理员能力覆盖清单](docs/MCP_ADMIN_COVERAGE.md) | 按后台路由业务域核对已支持能力、仍需 REST 的功能与安全限制 |
 | [客户端接入指南](docs/CLIENTS.md) | Codex、Claude Code、OpenAI SDK、Gemini、音频与 Realtime |
 | [协议转换引擎](docs/PROTOCOL_CONVERSION.md) | 工具调用、推理内容、流式保活与已知边界 |
 | [会话粘性、计费与配额](docs/BILLING.md) | Prompt Cache、价格同步、Usage 采集、日志清理 |

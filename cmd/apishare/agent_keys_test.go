@@ -236,7 +236,7 @@ func TestAgentKeyInputValidationAndBounds(t *testing.T) {
 		``, `{`, `null`, `[]`, `{}`, `{"name":""}`, `{"name":"  "}`,
 		`{"name":"bad\nname"}`, `{"name":123}`, `{"name":"ok","scopes":"ops:read"}`,
 		`{"name":"ok","scopes":["unknown"]}`, `{"name":"ok","scopes":[""]}`,
-		`{"name":"ok","scopes":["ops:read","ops:read","ops:read","ops:read","ops:read"]}`,
+		`{"name":"ok","scopes":[` + strings.TrimSuffix(strings.Repeat(`"ops:read",`, len(agentKeyScopeOrder)+1), ",") + `]}`,
 		`{"name":"ok","unexpected":true}`, `{"name":"ok","expires_at":"2099-01-01"}`,
 		`{"name":"ok"} {}`, fmt.Sprintf(`{"name":%q}`, strings.Repeat("界", 101)),
 		fmt.Sprintf(`{"name":%q}`, strings.Repeat("x", agentKeyMaxBodyBytes)),

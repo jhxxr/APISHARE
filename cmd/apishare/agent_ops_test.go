@@ -73,8 +73,14 @@ func TestAgentOpsAuthenticationScopesAndPrompt(t *testing.T) {
 		Scopes  []string `json:"scopes"`
 		Prompt  string   `json:"prompt"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || w.Code != 200 || data.Version != "v1" || data.APIBase != agentOpsBasePath || len(data.Scopes) != 4 {
+	expectedScopes := []string{"ops:read", "logs:read", "probe:run", "upstream:recover"} // This token predates administrator scopes.
+	if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || w.Code != 200 || data.Version != "v1" || data.APIBase != agentOpsBasePath || len(data.Scopes) != len(expectedScopes) {
 		t.Fatalf("prompt = %d %s (%v)", w.Code, w.Body.String(), err)
+	}
+	for i, scope := range expectedScopes {
+		if data.Scopes[i] != scope {
+			t.Fatalf("prompt scope[%d] = %q, want %q", i, data.Scopes[i], scope)
+		}
 	}
 	if data.Prompt != agentOpsPromptText() || strings.Contains(w.Body.String(), full) || !strings.Contains(data.Prompt, "APISHARE_MANAGEMENT_TOKEN") || !strings.Contains(data.Prompt, "不可信数据") {
 		t.Fatal("unsafe/incomplete prompt")

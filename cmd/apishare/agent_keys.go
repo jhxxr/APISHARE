@@ -29,7 +29,9 @@ const (
 	agentKeyTokenLength  = 48 // Prefix plus 32 random bytes encoded with raw base64url.
 )
 
-var agentKeyScopeOrder = []string{"ops:read", "logs:read", "probe:run", "upstream:recover"}
+// New administrator scopes are opt-in. Persisted keys retain their exact scope
+// list; neither reads nor migrations implicitly grant administrator authority.
+var agentKeyScopeOrder = []string{"ops:read", "logs:read", "probe:run", "upstream:recover", "upstreams:read", "upstreams:write", "keys:read", "keys:write"}
 var errAgentKeyLimit = errors.New("agent key limit reached")
 
 // AgentManagementKey is safe to serialize and to place in request context. It

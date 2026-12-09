@@ -126,6 +126,8 @@ func newRouter() *gin.Engine {
 	v1beta.POST("/models/*action", relayHandler(FormatGemini, false))
 
 	registerAgentOpsRoutes(r)
+	registerAgentMCPRoutes(r)
+	registerAgentDiscoveryRoutes(r)
 	registerAdmin(r)
 	registerPublic(r)
 
