@@ -24,9 +24,65 @@ func (e *duplicatePoolCredential) Error() string {
 	return "当前池已有此账号，确认更新凭据后再导入"
 }
 
+// A Codex account_id identifies a workspace, which can be shared by multiple
+// Team members. Never use it alone to decide that two credentials are one user.
+func codexCredentialIdentity(document map[string]any) string {
+	sources := []map[string]any{document}
+	// JWT claims are unverified duplicate hints, never authentication evidence.
+	for _, field := range []string{"id_token", "access_token"} {
+		token, _ := document[field].(string)
+		parts := strings.Split(token, ".")
+		if len(parts) != 3 || len(parts[1]) > 32768 {
+			continue
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil {
+			continue
+		}
+		var claims map[string]any
+		if json.Unmarshal(raw, &claims) != nil {
+			continue
+		}
+		sources = append(sources, claims)
+		for _, key := range []string{"https://api.openai.com/auth", "https://api.openai.com/profile"} {
+			if nested, ok := claims[key].(map[string]any); ok {
+				sources = append(sources, nested)
+			}
+		}
+	}
+	first := func(fields ...string) string {
+		for _, field := range fields {
+			for _, source := range sources {
+				if value, ok := source[field].(string); ok && strings.TrimSpace(value) != "" {
+					return strings.ToLower(strings.TrimSpace(value))
+				}
+			}
+		}
+		return ""
+	}
+	// Prefer email across both metadata and tokens so ordinary JSON imports
+	// and SDK-generated credentials use the same member identity.
+	user := first("email")
+	kind := "email"
+	if user == "" {
+		user = first("user_id", "chatgpt_user_id", "sub")
+		kind = "user"
+	}
+	if user == "" {
+		return ""
+	}
+	workspace := first("account_id", "chatgpt_account_id")
+	// Encode components rather than joining with an ambiguous delimiter.
+	identity, _ := json.Marshal([]string{workspace, kind, user})
+	return string(identity)
+}
+
 func credentialIdentity(document map[string]any) (string, string) {
 	provider, _ := document["type"].(string)
 	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "codex" {
+		return provider, codexCredentialIdentity(document)
+	}
 	identity := ""
 	for _, field := range []string{"account_id", "account_uuid", "user_id", "sub", "email", "client_email"} {
 		if value, ok := document[field].(string); ok && strings.TrimSpace(value) != "" {
