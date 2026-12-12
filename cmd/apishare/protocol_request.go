@@ -839,6 +839,123 @@ func renderCanonParts(format clientFormat, parts []canonPart) ([]any, error) {
 	return out, nil
 }
 
+func isClaudeCacheModel(model string) bool {
+	name := protocolModelName(model)
+	return name == "claude" || strings.HasPrefix(name, "claude-")
+}
+
+func cacheControlObjectRaw(raw json.RawMessage) bool {
+	var object map[string]json.RawMessage
+	return json.Unmarshal(raw, &object) == nil && object != nil
+}
+
+func cacheControlOptOut(raw json.RawMessage) bool {
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return false
+	}
+	return value == nil || value == false
+}
+
+// appendAnthropicCacheControlBlocks collects block-level breakpoints without
+// interpreting opaque tool schemas or other nested provider data as blocks.
+func appendAnthropicCacheControlBlocks(value any, entries *[]map[string]any) {
+	for _, item := range array(value) {
+		block := object(item)
+		if isJSONObjectValue(block["cache_control"]) {
+			*entries = append(*entries, block)
+		}
+	}
+}
+
+// enforceAnthropicCacheControlLimit keeps Anthropic's maximum of four
+// breakpoints. A top-level breakpoint counts and is preserved; older nested
+// breakpoints are removed first.
+func enforceAnthropicCacheControlLimit(body []byte) []byte {
+	root, err := decodeProtocolObject(body)
+	if err != nil {
+		return body
+	}
+	entries := []map[string]any{}
+	appendAnthropicCacheControlBlocks(root["tools"], &entries)
+	for _, messageValue := range array(root["messages"]) {
+		message := object(messageValue)
+		appendAnthropicCacheControlBlocks(message["content"], &entries)
+	}
+	appendAnthropicCacheControlBlocks(root["system"], &entries)
+	count := len(entries)
+	if _, ok := root["cache_control"].(map[string]any); ok {
+		count++
+	}
+	if count <= 4 {
+		return body
+	}
+	for _, entry := range entries[:count-4] {
+		delete(entry, "cache_control")
+	}
+	out, err := json.Marshal(root)
+	if err != nil {
+		return body
+	}
+	return out
+}
+
+// applyAnthropicAutoCacheControl adds the gateway's default top-level
+// breakpoint only for Chat/Responses conversions to an Anthropic API-key
+// channel serving a Claude model. Client top-level objects are preserved, and
+// null/false remains an explicit opt-out.
+func applyAnthropicAutoCacheControl(body, clientBody []byte, source, target clientFormat, up *Upstream, model string) []byte {
+	if source != FormatOpenAIChat && source != FormatOpenAIResponse || target != FormatAnthropic || up == nil || up.Type != "anthropic" || !isClaudeCacheModel(model) {
+		return body
+	}
+
+	client, err := rawMap(clientBody)
+	if err != nil {
+		return body
+	}
+	clientCacheControl, hasClientCacheControl := client["cache_control"]
+	root, err := decodeProtocolObject(body)
+	if err != nil {
+		return body
+	}
+
+	changed := false
+	switch {
+	case hasClientCacheControl && cacheControlOptOut(clientCacheControl):
+		// Explicit null/false disables automatic injection.
+	case hasClientCacheControl && cacheControlObjectRaw(clientCacheControl):
+		root["cache_control"] = json.RawMessage(clientCacheControl)
+		changed = true
+	default:
+		if cache, exists := root["cache_control"]; !exists || !isJSONObjectValue(cache) {
+			root["cache_control"] = map[string]any{"type": "ephemeral"}
+			changed = true
+		}
+	}
+	if changed {
+		encoded, err := json.Marshal(root)
+		if err != nil {
+			return body
+		}
+		body = encoded
+	}
+	if !isJSONObjectValue(root["cache_control"]) {
+		return body
+	}
+	return enforceAnthropicCacheControlLimit(body)
+}
+
+func isJSONObjectValue(value any) bool {
+	switch value := value.(type) {
+	case map[string]any:
+		return value != nil
+	case json.RawMessage:
+		return cacheControlObjectRaw(value)
+	default:
+		return false
+	}
+}
+
 func renderProtocolRequest(format clientFormat, cr *canonReq, model string, outputModes ...string) ([]byte, error) {
 	if cr.ConversionError != nil {
 		return nil, cr.ConversionError

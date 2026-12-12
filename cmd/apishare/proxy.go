@@ -648,6 +648,7 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 			info.Status = http.StatusBadRequest
 			return info, false, &protocolConversionError{err}
 		}
+		reqBody = applyAnthropicAutoCacheControl(reqBody, task.body, task.format, wireFormat, up, upModel)
 		url = up.endpointURL(wireFormat, nativeEndpoint(wireFormat, &canonReq{Model: upModel, Stream: task.stream}))
 	}
 	var freeShaped bool
