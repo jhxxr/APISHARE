@@ -20,6 +20,16 @@ func object(v any) map[string]any { m, _ := v.(map[string]any); return m }
 func array(v any) []any           { a, _ := v.([]any); return a }
 func str(v any) string            { s, _ := v.(string); return s }
 func jsonText(v any) string       { b, _ := json.Marshal(v); return string(b) }
+func argumentsText(v any) string {
+	switch value := v.(type) {
+	case string:
+		return value
+	case map[string]any:
+		return jsonText(value)
+	default:
+		return ""
+	}
+}
 func unsupported(feature string) error {
 	return fmt.Errorf("cross-format conversion does not support %s; use a native upstream for this feature", feature)
 }
@@ -323,7 +333,7 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 					}
 					appendMessage(canonMsg{Role: role, Parts: parts, Text: partsText(parts)})
 				case "function_call":
-					appendMessage(canonMsg{Role: "assistant", Calls: []canonCall{{str(j["call_id"]), str(j["name"]), str(j["arguments"])}}})
+					appendMessage(canonMsg{Role: "assistant", Calls: []canonCall{{str(j["call_id"]), str(j["name"]), argumentsText(j["arguments"])}}})
 				case "function_call_output":
 					if text, ok := codexDelegationInput(j); ok {
 						appendMessage(canonMsg{Role: "user", Text: text, Parts: []canonPart{{Kind: "text", Text: text}}})

@@ -190,6 +190,47 @@ func TestAuditResponsesFinalSnapshotsCompletePartialDeltas(t *testing.T) {
 	}
 }
 
+func TestAuditResponsesFunctionCallObjectArgumentsPreserved(t *testing.T) {
+	checkArguments := func(t *testing.T, text string) {
+		t.Helper()
+		var arguments map[string]any
+		if err := json.Unmarshal([]byte(text), &arguments); err != nil {
+			t.Fatalf("arguments are not JSON: %q: %v", text, err)
+		}
+		if len(arguments) != 2 || arguments["query"] != "weather" || arguments["limit"] != float64(3) {
+			t.Fatalf("unexpected decoded arguments: %#v", arguments)
+		}
+	}
+
+	cr := parseCodexFixture(t, `{"model":"alias","input":[{"role":"user","content":"check weather"},{"type":"function_call","call_id":"c","name":"lookup","arguments":{"query":"weather","limit":3}},{"type":"function_call_output","call_id":"c","output":"done"}]}`)
+	if len(cr.Messages) != 3 || len(cr.Messages[1].Calls) != 1 {
+		t.Fatalf("request function call lost: %+v", cr.Messages)
+	}
+	checkArguments(t, cr.Messages[1].Calls[0].Arguments)
+
+	for _, tc := range []struct {
+		name  string
+		frame string
+	}{
+		{
+			name:  "output_item_done",
+			frame: `{"type":"response.output_item.done","output_index":1,"item":{"type":"function_call","call_id":"c","name":"lookup","arguments":{"query":"weather","limit":3}}}`,
+		},
+		{
+			name:  "function_call_arguments_done",
+			frame: `{"type":"response.function_call_arguments.done","output_index":1,"call_id":"c","name":"lookup","arguments":{"query":"weather","limit":3}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deltas, _, err := newProtocolDecoder(FormatOpenAIResponse).decode(tc.frame)
+			if err != nil || len(deltas) != 1 || deltas[0].Block.Kind != "tool" {
+				t.Fatalf("object arguments not decoded as a tool call: %+v / %v", deltas, err)
+			}
+			checkArguments(t, deltas[0].Block.Call.Arguments)
+		})
+	}
+}
+
 func TestAuditResponsesReasoningContentAndRefusalDone(t *testing.T) {
 	r, err := collectProtocolSSE(strings.NewReader("data: {\"type\":\"response.reasoning_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"plan\"}\n\ndata: {\"type\":\"response.refusal.done\",\"output_index\":1,\"content_index\":0,\"refusal\":\"cannot do that\"}\n\ndata: {\"type\":\"response.done\",\"status\":\"completed\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}\n\n"), FormatOpenAIResponse)
 	if err != nil || len(r.Blocks) != 2 || r.Blocks[0].Kind != "thinking" || r.Blocks[1].Text != "cannot do that" || r.Finish != "content_filter" || !r.Usage.OutKnown {

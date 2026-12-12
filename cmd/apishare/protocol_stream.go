@@ -184,7 +184,7 @@ func (d *protocolDecoder) decode(payload string) ([]streamDelta, upstreamUsage, 
 			if d.tools[index].Name == "" {
 				name = str(item["name"])
 			}
-			args, err := d.responseSuffix(fmt.Sprintf("arguments_%d", index), str(item["arguments"]))
+			args, err := d.responseSuffix(fmt.Sprintf("arguments_%d", index), argumentsText(item["arguments"]))
 			if err != nil {
 				return err
 			}
@@ -417,7 +417,7 @@ func (d *protocolDecoder) decode(payload string) ([]streamDelta, upstreamUsage, 
 		case "response.function_call_arguments.delta":
 			tool(i, "", "", str(j["delta"]))
 		case "response.function_call_arguments.done":
-			args, err := d.responseSuffix(fmt.Sprintf("arguments_%d", i), str(j["arguments"]))
+			args, err := d.responseSuffix(fmt.Sprintf("arguments_%d", i), argumentsText(j["arguments"]))
 			if err != nil {
 				return nil, u, err
 			}
