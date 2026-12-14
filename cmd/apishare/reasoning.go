@@ -20,6 +20,10 @@ func upstreamReasoningEfforts(up *Upstream, model string) []string {
 	return defaultReasoningEfforts(model)
 }
 
+func astraReasoningEfforts() []string {
+	return []string{"low", "medium", "high", "xhigh", "max"}
+}
+
 // Keep this fallback narrow: unknown and future models retain their input.
 // Provider-qualified IDs use the same rules as their unqualified model ID.
 func defaultReasoningEfforts(model string) []string {
@@ -34,6 +38,8 @@ func defaultReasoningEfforts(model string) []string {
 		model  string
 		levels []string
 	}{
+		{"gpt-6.3-astra", astraReasoningEfforts()},
+		{"gpt-6.2-astra", astraReasoningEfforts()},
 		{"gpt-5.1", []string{"low", "medium", "high"}},
 		{"gpt-5.2", []string{"low", "medium", "high", "xhigh"}},
 		{"claude-opus-4-5", []string{"low", "medium", "high"}},

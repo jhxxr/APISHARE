@@ -450,6 +450,11 @@ func modelMaxOutputLimitWithSource(rawModel string) (int, string) {
 	return maxOut, "builtin"
 }
 
+func isGPT62Or63(model string) bool {
+	return model == "gpt-6.2" || strings.HasPrefix(model, "gpt-6.2-") ||
+		model == "gpt-6.3" || strings.HasPrefix(model, "gpt-6.3-")
+}
+
 func builtinModelContextAndOutputLimits(model string) (contextLimit int, maxOutput int) {
 	lower := protocolModelName(model)
 
@@ -507,6 +512,9 @@ func builtinModelContextAndOutputLimits(model string) (contextLimit int, maxOutp
 	case strings.HasPrefix(canon, "claude-3-"):
 		contextLimit, maxOutput = 200000, 4096
 
+	case isGPT62Or63(lower):
+		// Match LiteLLM's max_input_tokens, not the combined input/output window.
+		contextLimit, maxOutput = 922000, 128000
 	case strings.HasPrefix(lower, "gpt-5"), strings.HasPrefix(lower, "codex-mini"):
 		contextLimit, maxOutput = 400000, 128000
 	case strings.HasPrefix(lower, "gpt-4.1"):
@@ -727,6 +735,8 @@ func classifyModelThinkingCapability(up *Upstream, rawModel string) modelThinkin
 
 	// 5. Prefix/family fallback for reasoning-capable models
 	switch {
+	case isGPT62Or63(lower):
+		return modelThinkingProfile{SupportsThinking: true, Efforts: astraReasoningEfforts()}
 	case strings.HasPrefix(lower, "gpt-5.1-codex-max"), strings.HasPrefix(lower, "gpt-5.2-codex"), strings.HasPrefix(lower, "gpt-5.3-codex"):
 		return modelThinkingProfile{SupportsThinking: true, Efforts: []string{"low", "medium", "high", "xhigh"}}
 	case strings.HasPrefix(lower, "gpt-5.2"), strings.HasPrefix(lower, "gpt-5.3"), strings.HasPrefix(lower, "gpt-5.4"):

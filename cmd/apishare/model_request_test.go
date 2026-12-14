@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -33,6 +34,45 @@ func TestExplicitModelOptionsPreserveContextAndNativeExtensions(t *testing.T) {
 	}
 	if _, err := renderProtocolRequest(FormatAnthropic, &converted, "claude-sonnet-4-5", ""); err != nil {
 		t.Fatalf("explicit model options no longer convert: %v", err)
+	}
+}
+
+func TestAstraThinkingProfile(t *testing.T) {
+	want := []string{"low", "medium", "high", "xhigh", "max"}
+	for _, model := range []string{"gpt-6.2", "gpt-6.3", "gpt-6.2-astra", "openai/gpt-6.3-astra-2026-12-11"} {
+		profile := classifyModelThinkingCapability(nil, model)
+		if !profile.SupportsThinking || !slices.Equal(profile.Efforts, want) {
+			t.Errorf("%s: unexpected profile %+v", model, profile)
+		}
+	}
+}
+
+func TestAstraExplicitThinking(t *testing.T) {
+	for _, model := range []string{"gpt-6.3-astra", "gpt-6.2-astra-2026-12-11"} {
+		for _, effort := range []string{"low", "medium", "high", "xhigh", "max", "minimal", "none"} {
+			raw := model + "(" + effort + ")"
+			plan := resolveModelThinking(nil, model, raw, nil)
+			cr := &canonReq{ReasoningEffort: "medium"}
+			applyModelThinking(cr, plan)
+			want := effort
+			switch effort {
+			case "minimal":
+				want = "low"
+			case "none":
+				want = ""
+			}
+			if plan.StripAll != (effort == "none") || cr.ReasoningEffort != want {
+				t.Errorf("%s: plan %+v produced %q, want %q", raw, plan, cr.ReasoningEffort, want)
+			}
+		}
+	}
+}
+
+func TestAstraBuiltinLimits(t *testing.T) {
+	for _, model := range []string{"gpt-6.2", "gpt-6.3", "gpt-6.2-astra", "openai/gpt-6.3-astra-2026-12-11"} {
+		if ctx, out := builtinModelContextAndOutputLimits(model); ctx != 922000 || out != 128000 {
+			t.Errorf("%s: limits = %d/%d, want 922000/128000", model, ctx, out)
+		}
 	}
 }
 

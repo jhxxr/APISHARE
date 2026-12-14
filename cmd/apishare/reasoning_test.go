@@ -7,12 +7,22 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
+
+func TestAstraDefaultReasoningEfforts(t *testing.T) {
+	want := []string{"low", "medium", "high", "xhigh", "max"}
+	for _, model := range []string{"gpt-6.2-astra", "gpt-6.3-astra", "gpt-6.2-astra-2026-12-11", "openai/gpt-6.3-astra-2026-12-11"} {
+		if got := defaultReasoningEfforts(model); !slices.Equal(got, want) {
+			t.Errorf("%s: efforts = %v, want %v", model, got, want)
+		}
+	}
+}
 
 func TestReasoningEffortModelMapping(t *testing.T) {
 	for _, tc := range []struct{ model, effort, want string }{
@@ -26,6 +36,8 @@ func TestReasoningEffortModelMapping(t *testing.T) {
 		{"gpt-5.1-2025-11-13", "xhigh", "high"},
 		{"gpt-5.2", "xhigh", "xhigh"},
 		{"gpt-5.2", "max", "xhigh"},
+		{"gpt-6.3-astra", "none", "none"},
+		{"gpt-6.3-astra", "minimal", "low"},
 		{"claude-opus-4-6", "xhigh", "max"},
 		{"claude-opus-4-7", "xhigh", "xhigh"},
 		{"unknown-model", "xhigh", "xhigh"},
