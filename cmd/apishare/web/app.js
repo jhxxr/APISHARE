@@ -328,8 +328,8 @@ function addDays(date, offset) {
 let dashboardCache = null, trendMetric = "cost", trendDimension = "overview";
 const rankMetrics = { keys: "cost", models: "cost", upstreams: "cost" };
 const rankListIDs = { keys: "rankKeys", models: "rankModels", upstreams: "rankUpstreams" };
-const rankPalette = ["#b45d8a", "#c95b3e", "#159a95", "#7d8fa0"];
-const trendPalette = ["#159a95", "#d65a37", "#7d8fa0"];
+const rankPalette = ["var(--accent)", "var(--dash-sunrise)", "var(--history-green)", "var(--gray)"];
+const trendPalette = rankPalette.slice(0, 3);
 
 function fmtMoney(value) {
   const amount = Number(value || 0);
@@ -488,7 +488,7 @@ function dashboardTrendSeries() {
   if (trendDimension === "overview") {
     return trendMetric === "cost"
       ? [{ name: "缓存 Token 花费", color: trendPalette[0], values: trend.cached_cost || [] }, { name: "未缓存 Token 花费", color: trendPalette[1], values: trend.uncached_cost || [] }]
-      : [{ name: "成功请求", color: trendPalette[0], values: trend.success || [] }, { name: "失败请求", color: trendPalette[1], values: trend.failed || [] }];
+      : [{ name: "成功请求", color: "var(--history-green)", values: trend.success || [] }, { name: "失败请求", color: "var(--history-red)", values: trend.failed || [] }];
   }
   const metric = trendMetric === "cost" ? "cost" : "calls";
   const list = (dashboardCache.rankings[trendDimension] || []).slice();

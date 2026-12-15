@@ -1,10 +1,10 @@
-/* Dashboard overview — modeled on the CCHP console: airy cards, coral accent,
-   teal/coral stacked trends and compact rankings. */
+/* Dashboard trends, health indicators and compact rankings. */
 .dashboard-panel {
-  --dash-tinted: #f0eeec;
-  --dash-teal: #159a95;
-  --dash-gray: #8b98a3;
-  --dash-line: #eeecea;
+  --dash-tinted: var(--surface-soft);
+  --dash-teal: var(--history-green);
+  --dash-sunrise: #c47543;
+  --dash-gray: var(--gray);
+  --dash-line: var(--border);
   --dash-shadow: 0 1px 2px rgb(34 43 52 / 5%), 0 2px 6px rgb(34 43 52 / 4%);
   gap: 16px;
 }
@@ -117,11 +117,11 @@
 .dash-legend i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .dash-trend-chart { position: relative; flex: 1; min-height: 232px; margin-top: 6px; }
 .dash-trend-chart svg { display: block; width: 100%; height: 278px; overflow: visible; }
-.dash-trend-chart .chart-grid { stroke: #edebe9; stroke-dasharray: none; }
+.dash-trend-chart .chart-grid { stroke: var(--border); stroke-dasharray: none; }
 .dash-trend-chart .chart-axis { fill: var(--muted); font: 10px var(--font); }
 .dash-trend-chart .trend-hit { fill: transparent; cursor: crosshair; }
-.dash-trend-chart .trend-hit:hover, .dash-trend-chart .trend-hit:focus { fill: rgb(214 90 55 / 5%); outline: none; }
-.dash-trend-chart .trend-guide { stroke: #d8d4d0; stroke-width: 1; stroke-dasharray: 3 4; opacity: 0; pointer-events: none; }
+.dash-trend-chart .trend-hit:hover, .dash-trend-chart .trend-hit:focus { fill: rgb(48 72 124 / 5%); outline: none; }
+.dash-trend-chart .trend-guide { stroke: var(--control-border); stroke-width: 1; stroke-dasharray: 3 4; opacity: 0; pointer-events: none; }
 .dash-trend-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 2px 11px; color: var(--muted); font-size: 11px; }
 .dash-trend-foot strong { color: var(--text); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .dash-trend-note { text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -132,7 +132,7 @@
 .dash-cache-main { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 14px 0 4px; }
 .dash-donut { position: relative; width: 168px; height: 168px; }
 .dash-donut svg { width: 100%; height: 100%; transform: rotate(-90deg); }
-.dash-ring-bg { fill: none; stroke: #eeecea; stroke-width: 12; }
+.dash-ring-bg { fill: none; stroke: var(--border); stroke-width: 12; }
 .dash-ring-value { fill: none; stroke: var(--dash-teal); stroke-width: 12; stroke-linecap: round; transition: stroke-dasharray 420ms var(--ease-out-quad, ease); }
 .dash-donut-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
 .dash-donut-center strong { font-size: 26px; font-weight: 650; line-height: 1.1; letter-spacing: -.8px; font-variant-numeric: tabular-nums; }
@@ -193,7 +193,7 @@
 }
 
 .dash-recent .table-wrap { overflow-x: auto; background: var(--panel); border: 0; border-radius: 8px; }
-.dash-recent .tbl th { background: #faf9f8; border-color: var(--dash-line); }
+.dash-recent .tbl th { background: var(--bg); border-color: var(--dash-line); }
 .dash-recent .tbl td { border-color: var(--dash-line); }
 .dash-recent .text-btn { color: var(--accent); }
 

@@ -1,18 +1,4 @@
 :root {
-  --bg: #f6f4f0;
-  --surface: #ffffff;
-  --surface-soft: #efeae2;
-  --border: #e3dcd2;
-  --border-strong: #c8beaf;
-  --text: #22262a;
-  --muted: #6c675e;
-  --accent: #c95633;
-  --accent-hover: #ae4322;
-  --accent-soft: #f9e8e2;
-  --green: #0d8252;
-  --green-soft: #e7f6ee;
-  --red: #c2382b;
-  --red-soft: #fbeae8;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
@@ -58,7 +44,7 @@ body {
   position: sticky;
   top: 0;
   z-index: 20;
-  background: rgb(246 244 240 / 88%);
+  background: rgb(245 247 252 / 90%);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
 }
@@ -254,7 +240,7 @@ body {
   margin-top: 14px;
   padding: 12px 14px;
   border-radius: 10px;
-  background: var(--surface-soft);
+  background: var(--dawn-wash);
 }
 .key-limits-bar span { display: block; font-size: 11px; color: var(--muted); }
 .key-limits-bar strong { font-size: 14px; font-weight: 650; }
@@ -294,7 +280,7 @@ body {
 .snippet-box {
   position: relative;
   border-radius: 10px;
-  background: #1f2428;
+  background: var(--text);
   color: #f0f3f6;
   padding: 12px 14px;
 }
@@ -496,7 +482,7 @@ body {
   vertical-align: middle;
 }
 .user-table tbody tr:last-child td { border-bottom: 0; }
-.user-table tbody tr:hover { background: #faf8f5; }
+.user-table tbody tr:hover { background: var(--bg); }
 .empty-cell { text-align: center; padding: 36px 16px !important; color: var(--muted); }
 .logs-pager {
   display: flex;
@@ -531,7 +517,7 @@ body {
   z-index: 50;
   padding: 11px 16px;
   border-radius: 10px;
-  background: #22262a;
+  background: var(--text);
   color: #fff;
   font-size: 13px;
   box-shadow: 0 8px 24px rgb(0 0 0 / 18%);

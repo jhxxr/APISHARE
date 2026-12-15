@@ -35,7 +35,7 @@
 .arena-provider select { width: 146px; }
 .arena-scope { display: flex; flex: 0 0 auto; gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-soft); }
 .arena-scope button { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 44px; padding: 6px 10px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--muted); font-size: 12px; white-space: nowrap; }
-.arena-scope button[aria-pressed="true"] { background: var(--surface); border-color: var(--border); color: var(--text); box-shadow: 0 1px 2px #3d392908; }
+.arena-scope button[aria-pressed="true"] { background: var(--surface); border-color: var(--border); color: var(--text); box-shadow: 0 1px 2px #15224208; }
 .arena-scope button span { padding: 0 5px; border-radius: 4px; background: var(--surface-soft); color: var(--muted); font-variant-numeric: tabular-nums; }
 .arena-text-button, .arena-refresh { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 0 0 auto; min-height: 44px; padding: 8px; border: 0; border-radius: 5px; color: var(--muted); background: transparent; font-size: 12px; white-space: nowrap; }
 .arena-text-button:hover, .arena-refresh:hover { background: var(--surface-soft); color: var(--accent-hover); }
@@ -53,8 +53,8 @@
 .arena-table td { border-bottom: 1px solid var(--border); font-size: 13px; }
 .arena-table tbody tr:last-child td { border-bottom: 0; }
 .arena-table tbody tr:hover { background: var(--surface-soft); }
-.arena-table tbody tr.is-connected { background: #f2f5ee; }
-.arena-table tbody tr.is-connected:hover { background: #eaf0e4; }
+.arena-table tbody tr.is-connected { background: var(--success-soft); }
+.arena-table tbody tr.is-connected:hover { background: #ddf0ed; }
 .arena-table tbody tr.is-connected td:first-child { box-shadow: inset 3px 0 var(--green); }
 .arena-col-rank { width: 64px; }
 .arena-col-score { width: 128px; }
@@ -98,7 +98,7 @@
 .arena-methodology strong { color: var(--text); font-weight: 500; }
 .arena-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-block: 12px 24px; color: var(--muted); font-size: 11px; }
 .arena-detail { position: fixed; inset: 0 0 0 auto; margin: 0; width: 460px; max-width: 100%; height: 100dvh; max-height: none; overflow-y: auto; padding: 25px; border: 0; border-left: 1px solid var(--border); border-radius: 12px 0 0 12px; color: var(--text); background: var(--surface); }
-.arena-detail::backdrop { background: #28251e55; }
+.arena-detail::backdrop { background: #15224255; }
 .arena-detail-top { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 25px; }
 .arena-detail-top p { color: var(--muted); font-size: 10px; letter-spacing: 1px; }
 .arena-detail-top button { display: inline-grid; place-items: center; width: 44px; height: 44px; border: 1px solid var(--border); border-radius: 7px; background: transparent; }

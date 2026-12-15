@@ -1,0 +1,19 @@
+/* First Light — shared palette for the public site, onboarding and consoles. */
+:root {
+  color-scheme: light;
+  --bg: #f5f7fc; --surface: #fff; --surface-soft: #eff3fa;
+  --text: #152242; --muted: #53637f; --gray: #65738f;
+  --border: #dce3ef; --control-border: #a5b4cb; --accent-border: #c3d2eb;
+  --accent: #30487c; --accent-hover: #1d325f; --accent-soft: #e5ecfa; --on-accent: #fff;
+  --ridge: #516398; --mist: #a6b4d2; --ochre: #e8ac86; --sunlight: #ffdfc5;
+  --dawn-wash: linear-gradient(110deg, #e2eafa 5%, #eef1f9 55%, #ffecde);
+  --green: #1a675f; --amber: #8a571c; --red: #aa3f46;
+  --history-green: #378a83; --history-amber: #dc973c; --history-red: #d75460; --history-idle: #d5deec;
+  --success-soft: #e9f6f3; --success-border: #bddfd9;
+  --danger-soft: #fff0ee; --danger-border: #efc6c8;
+  --green-soft: var(--success-soft); --red-soft: var(--danger-soft); --amber-soft: #fff4e3;
+  --blue: var(--ridge); --blue-soft: var(--accent-soft);
+  --border-strong: var(--control-border); --panel: var(--surface); --panel-soft: var(--surface-soft);
+  --sidebar: var(--bg); --ink: var(--text);
+}
+::selection { color: var(--text); background: var(--accent-soft); }

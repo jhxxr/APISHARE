@@ -3,27 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#faf9f5">
+  <meta name="theme-color" content="#fafbff">
   <meta name="description" content="查看全站 Token、模型调用量与 Uptime，输入密钥查看个人额度。">
   <title>{{PUBLIC_TITLE}} · 用量与模型状态</title>
-  <script>
-    (() => {
-      if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-      document.documentElement.classList.add("motion-ready");
-      document.documentElement.classList.add("intro-active");
-    })();
-  </script>
   <link rel="icon" type="{{SITE_ICON_TYPE}}" sizes="32x32" href="{{SITE_ICON_FAVICON}}" data-site-brand-icon data-default-href="/public/static/brand/apishare-favicon-v2.png">
   <link rel="icon" type="{{SITE_ICON_TYPE}}" sizes="192x192" href="{{SITE_ICON_LOGO}}" data-site-brand-icon data-default-href="/public/static/brand/apishare-icon-v2.png">
   <link rel="apple-touch-icon" type="{{SITE_ICON_TYPE}}" sizes="180x180" href="{{SITE_ICON_TOUCH}}" data-site-brand-icon data-default-href="/public/static/brand/apishare-touch-icon-v2.png">
+  <link rel="stylesheet" href="/public/static/theme.css">
   <link rel="stylesheet" href="/public/static/home.css">
   <link rel="stylesheet" href="/public/static/model-icons.css">
   <link rel="preload" href="/public/static/fonts/space-grotesk.ttf" as="font" type="font/ttf" crossorigin>
   <script src="/public/static/clipboard.js" defer></script>
   <script src="/public/static/model-icons.js" defer></script>
   <script src="/public/static/home.js" defer></script>
-  <script src="/public/static/motion.js" defer></script>
   <script src="/public/static/scene.js" defer></script>
+  <link rel="stylesheet" href="/public/static/landing.css">
 </head>
 <body>
   <a class="skip-link" href="#overview">跳到服务概况</a>
@@ -42,29 +36,30 @@
     <symbol id="megaphone" viewBox="0 0 24 24"><path d="m3 10 17-6v16L3 14v-4ZM7 15l2 6h4l-2-5M20 9l2-1m-2 7 2 1"/></symbol>
   </svg>
   <main>
-    <div id="heroStage" class="hero-stage">
-    <section id="firstScreen" class="first-screen" aria-labelledby="heroTitle">
-      <div class="ambient-field" aria-hidden="true">
-        <div class="scene-wash wash-clay"></div><div class="scene-wash wash-sand"></div>
-        <canvas id="particleScene" class="particle-scene"></canvas>
-        <div class="scene-grain"></div>
-      </div>
+    <section class="cover" aria-label="模型网关">
+      <header class="masthead">
       <a class="public-brand" href="/" aria-label="{{SITE_TITLE}} 首页" data-site-brand-home><img src="{{SITE_ICON_LOGO}}" width="44" height="44" alt="" data-site-brand-logo data-default-src="/public/static/brand/apishare-icon-v2.png"><span data-site-brand-name>{{SITE_TITLE}}</span></a>
+      <nav class="links" aria-label="首页导航">
+        <a href="#overview">用量概览</a><a href="#models">模型状态</a>
+        <a href="/public/rankings/">模型排行 <svg class="icon"><use href="#arrow"/></svg></a>
+      </nav>
+      <a class="quota-link" href="#keyCard"><svg class="icon"><use href="#wallet"/></svg>我的额度</a>
       <a id="xauthHeroEntry" class="xauth-hero-entry hidden" href="/api/auth/login"><svg class="icon" aria-hidden="true"><use href="#shield"/></svg><span id="xauthHeroLabel">Auth 登录</span><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+      </header>
       <a id="announcementEntry" class="announcement-entry hidden" href="#announcements"><svg class="icon" aria-hidden="true"><use href="#megaphone"/></svg><span id="announcementEntryLabel">最新公告</span><strong id="announcementEntryTitle"></strong><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-      <div class="hero-readout">
-        <h1 id="heroTitle" class="token-total"><span class="token-prefix">全站累计 Token 用量</span><strong id="heroTokens" aria-hidden="true">—</strong></h1>
-        <p id="heroTokenNote" class="token-unit">正在读取 Token 用量</p>
-        <p class="hero-caption" aria-hidden="true">A little more possibility, with every token.</p>
+      <div class="studio">
+        <h1><span>全站累计 Token</span><strong id="tokenReadout">—</strong></h1>
+        <canvas id="grains" aria-hidden="true"></canvas>
+        <div class="split"><span>输入 <b id="inputCount">—</b></span><span>输出 <b id="outputCount">—</b></span></div>
       </div>
-      <div class="hero-bottom">
-        <p id="heroDataStatus" class="hero-data-status">正在读取全站数据</p>
-        <a class="scroll-cue" href="#overview"><span>下滑查看用量</span><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-        <button id="heroMotion" class="hero-motion-toggle" type="button" aria-pressed="true">暂停动画</button>
+      <div class="cover-end">
+        <a class="scroll-link" href="#overview"><svg class="icon"><use href="#arrow"/></svg><span id="heroDataStatus">正在读取全站数据</span></a>
+        <div class="dawn-controls" hidden>
+          <button id="flowToggle" type="button" aria-pressed="true">跳过开场</button>
+          <button id="replayDawn" type="button" aria-label="重播星辰日出" title="重播星辰日出"><svg class="icon" aria-hidden="true"><use href="#refresh"/></svg></button>
+        </div>
       </div>
     </section>
-    </div>
-    <div class="model-ribbon"><span class="ribbon-label"><svg class="icon" aria-hidden="true"><use href="#layers"/></svg> 模型目录</span><p class="today-models"><span id="todayModels">正在读取模型…</span></p><a class="button rankings-entry" href="/public/rankings/">查看模型排行<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a></div>
     <div class="container">
     <section id="announcements" class="announcements-section hidden" aria-labelledby="announcementsHeading" tabindex="-1">
       <div class="section-heading"><div><p class="eyebrow">LATEST UPDATES</p><h2 id="announcementsHeading">公告与动态</h2></div><span class="announcements-note">服务信息 · 置顶优先</span></div>
@@ -73,12 +68,13 @@
     </section>
     <section id="overview" class="overview" aria-labelledby="pageTitle" tabindex="-1">
       <div class="hero">
-        <div><p class="eyebrow">01 / THE BIG PICTURE</p><h2 id="pageTitle">每一份用量，都有迹可循。</h2><p class="hero-description">全站用量、调用趋势与真实反馈，一目了然。</p></div>
+        <div><p class="eyebrow">NETWORK OVERVIEW</p><h2 id="pageTitle">全站用量</h2></div>
         <div class="hero-status"><span id="overallStatus" class="status-badge idle"><span class="dot"></span>正在读取状态</span><span id="updatedAt">等待首次更新</span></div>
       </div>
       <div id="errorBanner" class="error-banner hidden" role="alert"></div>
       <div class="metrics" aria-label="服务用量概况">
-        <article id="keyCard" class="metric balance-metric key-card" aria-labelledby="keyCardTitle">
+        <article class="metric stat-card"><div class="metric-label"><span>累计调用</span><svg class="icon"><use href="#activity"/></svg></div><div class="metric-value" id="totalCalls">—</div><p class="metric-foot" id="successCount">成功次数</p><div class="metric-track"><span id="callShare"></span></div></article>
+        <article id="keyCard" tabindex="-1" class="metric balance-metric key-card" aria-labelledby="keyCardTitle">
           <div class="metric-label"><span id="keyCardTitle">我的额度</span><svg class="icon" aria-hidden="true"><use href="#wallet"/></svg></div>
           <form id="keyForm" class="key-form">
             <label for="keyInput">API 密钥</label>
@@ -100,7 +96,7 @@
     </section>
     <section class="analytics" aria-label="模型使用情况">
       <article class="surface trend-card">
-        <div class="section-heading"><div><p class="eyebrow">USAGE OVER TIME</p><h2>每一天的调用足迹</h2></div><div class="segmented" role="group" aria-label="趋势统计方式"><button id="trendCalls" type="button" aria-pressed="true" data-metric="calls">调用次数</button><button id="trendTokens" type="button" aria-pressed="false" data-metric="tokens">Token 用量</button></div></div>
+        <div class="section-heading"><div><p class="eyebrow">USAGE OVER TIME</p><h2>七日趋势</h2></div><div class="segmented" role="group" aria-label="趋势统计方式"><button id="trendCalls" type="button" aria-pressed="true" data-metric="calls">调用次数</button><button id="trendTokens" type="button" aria-pressed="false" data-metric="tokens">Token 用量</button></div></div>
         <div class="trend-summary"><strong id="weeklyAmount">—</strong><span id="weeklyUnit">近 7 天调用</span><span id="chartDates"></span></div>
         <div id="trendChart" class="trend-chart"><p class="loading-note">正在读取用量趋势…</p></div>
         <div class="chart-foot"><span><i class="legend-dot"></i><span id="chartLegend">调用次数</span></span><span>最近 7 天</span></div>
@@ -113,15 +109,15 @@
       </article>
     </section>
     <section id="models" class="models-section" aria-labelledby="modelsHeading">
-      <div class="models-intro"><div><p class="eyebrow">02 / CONNECTED POSSIBILITIES</p><h2 id="modelsHeading">模型与服务状态 <span id="modelCount" class="count">—</span></h2><p>按各模型最近请求自动缩放时间范围，也可查看最近 24 小时的小时或分钟记录。</p></div><div class="model-filters"><label class="search-field"><svg class="icon"><use href="#search"/></svg><input id="modelSearch" type="search" placeholder="搜索模型或提供方" aria-label="搜索模型或提供方"></label><select id="statusFilter" aria-label="按模型状态筛选"><option value="">全部状态</option><option value="operational">运行正常</option><option value="incident">最近调用失败</option><option value="idle">暂无近期调用</option></select></div></div>
+      <div class="models-intro"><div><p class="eyebrow">MODEL DIRECTORY</p><h2 id="modelsHeading">模型与服务状态 <span id="modelCount" class="count">—</span></h2><p>按各模型最近请求自动缩放时间范围，也可查看最近 24 小时的小时或分钟记录。</p></div><div class="model-filters"><label class="search-field"><svg class="icon"><use href="#search"/></svg><input id="modelSearch" type="search" placeholder="搜索模型或提供方" aria-label="搜索模型或提供方"></label><select id="statusFilter" aria-label="按模型状态筛选"><option value="">全部状态</option><option value="operational">运行正常</option><option value="incident">最近调用失败</option><option value="idle">暂无近期调用</option></select></div></div>
       <div class="uptime-controls"><div class="segmented" role="group" aria-label="Uptime 查看方式"><button id="uptimeAuto" type="button" aria-pressed="true" data-history-interval="auto">自动</button><button id="uptimeHour" type="button" aria-pressed="false" data-history-interval="hour">按小时</button><button id="uptimeMinute" type="button" aria-pressed="false" data-history-interval="minute">按分钟</button></div><p id="uptimeWindowLabel" aria-live="polite">按各模型最近请求自动缩放 · 固定 24 格 · 最远至明细保留边界</p></div>
       <div class="status-legend" aria-label="状态图例"><span><i class="dot green"></i>调用成功</span><span><i class="dot amber"></i>部分请求失败</span><span><i class="dot red"></i>调用失败</span><span><i class="dot gray"></i>无调用记录</span><span class="legend-explanation">灰色时段不计入成功率</span></div>
       <div class="model-console"><div class="models-grid-head" aria-hidden="true"><span>模型 / 最新反馈</span><span id="historyAxisLabel">请求轨迹 / 动态范围</span><span>Uptime</span><span>累计用量</span><span></span></div><div id="modelsGrid" class="models-grid"><div class="empty-state"><svg class="icon"><use href="#layers"/></svg><h3>正在读取模型状态</h3><p>真实数据即将显示。</p></div></div></div>
       <p class="uptime-note"><svg class="icon"><use href="#clock"/></svg> Uptime = 显示范围内成功请求 ÷ 总请求。自动模式有近期请求时缩短范围，长期无请求时拉长至仍保留的最近请求，时间轴保持 24 格；明细清理后不再计入轨迹。未调用时显示灰色，历史可用率不代表当前持续在线。平均速度按相同范围的输出 Token ÷ 生成时长加权，无有效样本时显示“—”。</p>
       <p class="uptime-note quota-note"><svg class="icon" aria-hidden="true"><use href="#wallet"/></svg> <span id="quotaNote">输入密钥后显示对应模型的独立额度余量。</span></p>
     </section>
-    <section class="connection-strip" aria-label="服务接入地址"><div class="connection-icon"><svg class="icon"><use href="#layers"/></svg></div><div><h2>统一 API 接入地址</h2><p>兼容 OpenAI、Anthropic 与 Gemini 格式。</p></div><button id="copyAddress" class="button secondary" type="button"><svg class="icon"><use href="#copy"/></svg>复制 OpenAI 接入地址</button></section>
-    <footer class="site-footer"><span>API 调用分发 <span class="footer-divider">/</span> 全站用量与模型状态</span><div class="refresh-controls"><button id="ambientMotion" type="button" aria-pressed="true">暂停页面动画</button><span id="refreshNote" aria-live="polite">每 30 秒更新</span><button id="autoRefresh" type="button" aria-pressed="true">暂停自动更新</button><button id="refreshNow" type="button"><svg class="icon"><use href="#refresh"/></svg>刷新</button></div></footer>
+    <section id="access" class="connection-strip" aria-label="服务接入地址"><div class="connection-icon"><svg class="icon"><use href="#layers"/></svg></div><div><h2>统一 API 接入地址</h2><p>OpenAI Base URL · <code data-address></code></p></div><button id="copyAddress" class="button secondary" type="button"><svg class="icon"><use href="#copy"/></svg>复制 OpenAI 接入地址</button></section>
+    <footer class="site-footer"><span>API 调用分发 <span class="footer-divider">/</span> 全站用量与模型状态</span><div class="refresh-controls"><span id="refreshNote" aria-live="polite">每 30 秒更新</span><button id="autoRefresh" type="button" aria-pressed="true">暂停自动更新</button><button id="refreshNow" type="button"><svg class="icon"><use href="#refresh"/></svg>刷新</button></div></footer>
     </div>
   </main>
   <dialog id="historyDialog" class="history-dialog" aria-labelledby="historyHeading" aria-describedby="historyDescription"><div class="dialog-heading"><div><p class="eyebrow">REQUEST HISTORY</p><h2 id="historyHeading"></h2></div><button id="closeHistory" class="icon-button" type="button" aria-label="关闭调用历史"><svg class="icon"><use href="#close"/></svg></button></div><p id="historyDescription">显示范围内的真实调用结果。灰色时段表示没有调用。</p><div id="historyHourControl" class="history-hour-control hidden"><label for="historyHour">查看时段</label><select id="historyHour"></select></div><div class="history-scroll"><table><thead><tr><th scope="col">时间段</th><th scope="col">调用</th><th scope="col">成功</th><th scope="col">Uptime</th></tr></thead><tbody id="historyRows"></tbody></table></div></dialog>

@@ -15,56 +15,9 @@ const rate = value => value===null||value===undefined?"—":Number(value).toFixe
 const speed = value => value===null||value===undefined?"—":Number(value).toFixed(1)+" tok/s";
 const svg = name => '<svg class="icon" aria-hidden="true"><use href="#'+name+'"/></svg>';
 const tokens = value => Number(value.prompt_tokens||0)+Number(value.completion_tokens||0);
-// The opening counter shows the complete total, with stable digit columns.
-function heroTokenAmount(value) { return Math.max(0,Math.round(Number(value)||0)).toLocaleString("en-US"); }
-function heroTokenDescription(value) {
- const total=Math.max(0,Number(value)||0);
- let divisor=total>=1e12?1e12:total>=1e8?1e8:total>=1e4?1e4:1;
- let amount=Number((total/divisor).toFixed(divisor===1?0:2));
- if(amount>=1e4&&divisor<1e12){amount/=1e4;divisor*=1e4;}
- const unit=divisor===1e12?"万亿":divisor===1e8?"亿":divisor===1e4?"万":"";
- return "约 "+amount.toLocaleString("zh-CN",{maximumFractionDigits:2})+unit+" Tokens";
-}
-let heroTarget=0, heroRolling=false, heroRolls=[];
-function measureHeroType() {
- const number=$("heroTokens"),heading=$("heroTitle");
- number.style.removeProperty("--hero-token-fit");
- const size=parseFloat(getComputedStyle(number).fontSize),text=number.dataset.value||number.textContent;
- const units=[...text].reduce((sum,char)=>sum+(char===","?.25:char==="—"?.8:.62),0);
- const available=Math.max(1,heading.clientWidth-8);
- number.style.setProperty("--hero-token-fit",Math.min(size,available/Math.max(1,units)).toFixed(2)+"px");
-}
-function showHeroNumber(value) {
- const number=$("heroTokens"),text=heroTokenAmount(value);number.dataset.value=text;
- number.classList.remove("is-rolling");
- number.innerHTML=[...text].map(char=>'<span class="'+(char===","?'token-separator':'token-digit')+'">'+char+'</span>').join("");
- measureHeroType();
-}
-function finishHeroRoll() {
- if(!heroRolling)return;heroRolling=false;
- heroRolls.forEach(animation=>animation.cancel());heroRolls=[];showHeroNumber(heroTarget);
-}
-function rollHeroNumber(value) {
- finishHeroRoll();heroTarget=value;heroRolling=true;
- const number=$("heroTokens"),text=heroTokenAmount(value);number.dataset.value=text;
- number.classList.add("is-rolling");
- number.innerHTML=[...text].map((char,index)=>{
-  if(char===",")return '<span class="token-separator">,</span>';
-  const steps=10+Number(char)+(index%3===0?10:0);
-  const digits=Array.from({length:steps+1},(_,i)=>'<span>'+i%10+'</span>').join("");
-  return '<span class="token-digit"><span class="digit-strip" data-steps="'+steps+'">'+digits+'</span></span>';
- }).join("");measureHeroType();
- const strips=[...number.querySelectorAll(".digit-strip")];
- heroRolls=strips.map((strip,index)=>{
-  const end='translate3d(0,-'+(Number(strip.dataset.steps)*1.12)+'em,0)';
-  strip.style.transform=end;
-  return strip.animate([{transform:'translate3d(0,0,0)'},{transform:end}],{duration:1850+index*85,delay:250+index*45,easing:'cubic-bezier(.16,1,.3,1)',fill:'backwards'});
- });
- Promise.all(heroRolls.map(animation=>animation.finished)).then(()=>{if(heroRolling)finishHeroRoll();}).catch(()=>{});
-}
-window.addEventListener("public-motion-change",()=>{if(!window.pageMotion?.isRunning())finishHeroRoll();});
+
 const statusText = {operational:"运行正常",incident:"最近调用失败",idle:"暂无近期调用"};
-let overview=null, metric="calls", historyInterval="auto", historyModel=null, autoUpdate=true, refreshing=false, toastTimer=0, heroAnimated=false;
+let overview=null, metric="calls", historyInterval="auto", historyModel=null, autoUpdate=true, refreshing=false, toastTimer=0;
 let announcements=null, announcementVersion="";
 function announcementDate(value) {
  return new Date(value).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
@@ -106,17 +59,6 @@ function showAnnouncement(id) {
 function closeAnnouncement() { $("announcementDialog").close();document.body.classList.remove("modal-open"); }
 function publicDialogOpen() { return $("historyDialog").open||$("announcementDialog").open; }
 
-function finishIntro() {
- document.documentElement.classList.remove("intro-active");
- document.removeEventListener("keydown",skipIntro);
- document.removeEventListener("pointerdown",skipIntro,true);
-}
-function skipIntro(event) { if(event.type==="pointerdown"||event.key==="Tab"||event.key==="Escape")finishIntro(); }
-if(document.documentElement.classList.contains("intro-active")) {
- setTimeout(finishIntro,3800);
- document.addEventListener("keydown",skipIntro);
- document.addEventListener("pointerdown",skipIntro,true);
-}
 
 function notify(text) { $("toast").textContent=text;$("toast").classList.remove("hidden");clearTimeout(toastTimer);toastTimer=setTimeout(()=>$("toast").classList.add("hidden"),5000); }
 function relativeTime(value) {
@@ -127,25 +69,17 @@ function relativeTime(value) {
  if(seconds<86400)return "最近调用："+Math.floor(seconds/3600)+" 小时前";
  return "最近调用："+Math.floor(seconds/86400)+" 天前";
 }
-function renderFirstScreen() {
- const names=overview.models.map(model=>model.model),shown=names.slice(0,4);
- $("todayModels").innerHTML=shown.length?shown.map(model=>modelLabel(model)).join("")+(names.length>4?" 等 "+names.length+" 个模型":""):overview.models_loading?"模型列表更新中":"暂无可用模型";
- $("todayModels").title=names.join("、");
- const total=tokens(overview.summary);
- $("heroTitle").setAttribute("aria-label","全站累计 "+fmt(total)+" Token");
- $("heroTokens").title=fmt(total)+" Tokens";
- $("heroTokenNote").textContent=heroTokenDescription(total);
- finishHeroRoll();
- const box=$("firstScreen").getBoundingClientRect();
- const animate=!heroAnimated&&!document.hidden&&!document.documentElement.classList.contains("motion-paused")&&!matchMedia("(prefers-reduced-motion: reduce)").matches&&box.bottom>0&&box.top<innerHeight&&total>0;
- heroAnimated=true;
- if(animate)rollHeroNumber(total);else showHeroNumber(total);
-}
 function renderOverview() {
  renderHistoryControls();
- renderFirstScreen();
  const s=overview.summary;
- $("totalTokens").textContent=compact(tokens(s));
+ $("totalCalls").textContent=fmt(s.calls);
+ $("successCount").textContent="成功 "+fmt(s.successes)+" 次";
+ $("callShare").style.width=(s.calls?s.successes/s.calls*100:0)+"%";
+ const amount=fmt(tokens(s));
+ if ($("tokenReadout").textContent !== amount) $("tokenReadout").textContent=amount;
+ $("inputCount").textContent=fmt(s.prompt_tokens);
+ $("outputCount").textContent=fmt(s.completion_tokens);
+ $("totalTokens").textContent=amount;
  $("totalTokens").setAttribute("aria-label","全站累计 Token 用量："+fmt(tokens(s)));
  $("totalTokens").title=fmt(tokens(s))+" Tokens";
  $("tokenDetail").textContent="输入 "+compact(s.prompt_tokens)+" / 输出 "+compact(s.completion_tokens);
@@ -164,7 +98,7 @@ function renderOverview() {
  $("modelCount").textContent=overview.models.length;
  renderTrend();renderUsage();renderModels();
 }
-function renderTrend(animate=false) {
+function renderTrend() {
  if(!overview)return;
  $("trendCalls").setAttribute("aria-pressed",String(metric==="calls"));
  $("trendTokens").setAttribute("aria-pressed",String(metric==="tokens"));
@@ -184,7 +118,7 @@ function renderTrend(animate=false) {
  drawing+='<path class="chart-area" d="'+area+'" fill="var(--accent-soft)"/><path class="chart-line" pathLength="1000" d="'+path+'"/>';
  points.forEach((p,i)=>{drawing+='<circle class="chart-point" cx="'+p[0]+'" cy="'+p[1]+'" r="3"><title>'+esc(data[i].date+" · "+fmt(values[i])+" "+label)+'</title></circle><text class="chart-axis" x="'+p[0]+'" y="'+(height-9)+'" text-anchor="middle">'+data[i].date.slice(5).replace("-","/")+'</text>';});
  $("trendChart").innerHTML=drawing+'</svg>';
- window.pageMotion?.drawChart(animate);
+
 }
 function renderUsage() {
  const models=new Map(overview.models.map(model=>[model.model,{model:model.model,calls:0,successes:0}]));
@@ -193,7 +127,7 @@ function renderUsage() {
  const highest=Math.max(...list.map(model=>model.calls),1);
  $("usageList").innerHTML=list.length?list.map(model=>'<div class="usage-row"><div class="usage-row-top"><strong>'+modelLabel(model.model)+'</strong><span>'+fmt(model.calls)+' 次</span></div><div class="usage-track" aria-hidden="true"><span style="width:'+(model.calls/highest*100).toFixed(2)+'%"></span></div><p class="usage-row-detail">成功 '+fmt(model.successes)+' 次 · '+compact(tokens(model))+' Tokens</p></div>').join(""):'<p class="loading-note">暂无模型调用记录</p>';
  $("usageRest").textContent=list.length?"全站统计 · 按累计调用次数排序":"";
- window.pageMotion?.drawUsage();
+
 }
 function historyTime(value,withDate=true,withSeconds=false) {
  return new Date(value).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",...(withDate?{month:"2-digit",day:"2-digit"}:{}),hour:"2-digit",minute:"2-digit",...(withSeconds?{second:"2-digit"}:{}),hourCycle:"h23"});
@@ -328,7 +262,7 @@ function renderModels() {
  }).join("")||'<div class="empty-state">'+svg("layers")+'<h3>'+(query||status?"没有匹配的模型":overview.models_loading?"模型列表正在更新":"模型服务即将上线")+'</h3><p>'+(query||status?"试试其他模型名称或状态。":"模型准备就绪后，将在这里展示服务状态。")+'</p></div>';
  if(activeModel){[...$("modelsGrid").querySelectorAll(activeTrack?".minute-track":"button")].find(b=>b.dataset.model===activeModel)?.focus({preventScroll:true});}
  if(minute){const models=new Map(list.map(m=>[m.model,m]));$("modelsGrid").querySelectorAll(".minute-track").forEach(track=>{drawMinuteHistory(track.querySelector("canvas"),models.get(track.dataset.model).history);track.scrollLeft=scrollPositions.get(track.dataset.model)??track.scrollWidth;});}
- window.pageMotion?.observe();
+
 }
 function showHistory(model) {
  const m=overview?.models.find(m=>m.model===model);if(!m)return;
@@ -391,9 +325,7 @@ async function refresh() {
   historyInterval=overview?.history_interval||"auto";renderHistoryControls();
   $("heroDataStatus").textContent=overview?"更新失败 · 暂示上次数据":"暂时无法读取全站数据";$("heroDataStatus").classList.add("is-stale");
   if(!overview) {
-   $("todayModels").textContent="暂时无法读取模型";
-   $("heroTitle").setAttribute("aria-label","累计 Token 用量暂时无法读取");
-   $("heroTokenNote").textContent="暂时无法读取 Token 用量";
+   for(const id of ["modelsGrid", "usageList", "trendChart"]) $(id).textContent="暂时无法读取数据";
   }
   $("errorBanner").textContent=overview?"更新失败。当前显示上次读取的数据，点击页尾“刷新”重试。":"暂时无法读取服务数据，点击页尾“刷新”重试。";
   $("errorBanner").classList.remove("hidden");
@@ -410,7 +342,7 @@ $("closeAnnouncement").addEventListener("click",closeAnnouncement);
 $("announcementDialog").addEventListener("cancel",event=>{event.preventDefault();closeAnnouncement();});
 $("announcementEntry").addEventListener("click",()=>$("announcements").focus({preventScroll:true}));
 $("modelSearch").addEventListener("input",renderModels);$("statusFilter").addEventListener("change",renderModels);
-document.querySelectorAll("[data-metric]").forEach(b=>b.addEventListener("click",()=>{metric=b.dataset.metric;renderTrend(true);}));
+document.querySelectorAll("[data-metric]").forEach(b=>b.addEventListener("click",()=>{metric=b.dataset.metric;renderTrend();}));
 document.querySelectorAll("[data-history-interval]").forEach(b=>b.addEventListener("click",()=>{if(refreshing||historyInterval===b.dataset.historyInterval)return;historyInterval=b.dataset.historyInterval;refresh();}));
 $("historyHour").addEventListener("change",renderHistoryRows);
 $("modelsGrid").addEventListener("click",event=>{const button=event.target.closest("button[data-model]");if(button)showHistory(button.dataset.model);});
@@ -425,8 +357,8 @@ $("copyAddress").addEventListener("click",async()=>{const address=location.origi
 document.querySelectorAll("svg.icon").forEach(s=>s.setAttribute("aria-hidden","true"));
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&autoUpdate&&!publicDialogOpen())refresh();});
 setInterval(()=>{if(autoUpdate&&!document.hidden&&!publicDialogOpen())refresh();},30000);
-window.addEventListener("resize",()=>{finishHeroRoll();measureHeroType();},{passive:true});
-document.fonts?.ready.then(measureHeroType);
+document.querySelectorAll("[data-address]").forEach(node=>node.textContent=location.origin+"/v1");
+
 loadPublicBranding();
 async function refreshXAuthStatus(signal) {
  try {

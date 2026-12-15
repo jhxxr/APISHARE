@@ -24,7 +24,7 @@
 .cooldown-config-header p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
 .cooldown-switch-row { flex-shrink: 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
 .cooldown-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; align-items: start; }
-.cooldown-disabled-note { padding: 10px 12px; border: 1px solid #c1e3d2; border-radius: 8px; background: var(--green-soft); color: var(--green); }
+.cooldown-disabled-note { padding: 10px 12px; border: 1px solid var(--success-border); border-radius: 8px; background: var(--green-soft); color: var(--green); }
 @media (max-width: 768px) {
   .cooldown-config-header { flex-direction: column; gap: 12px; }
   .cooldown-switch-row { width: 100%; }
@@ -41,7 +41,7 @@
 #tab-upstreams { gap: 12px; }
 #tab-upstreams .page-heading { margin-bottom: 4px; }
 #tab-upstreams .page-heading p { display: none; }
-.upstream-resource-tabs { display: flex; align-self: flex-start; align-items: center; gap: 3px; max-width: 100%; padding: 4px; border-radius: 12px; background: #eae8e7; overflow-x: auto; }
+.upstream-resource-tabs { display: flex; align-self: flex-start; align-items: center; gap: 3px; max-width: 100%; padding: 4px; border-radius: 12px; background: var(--accent-soft); overflow-x: auto; }
 .upstream-resource-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 30px; padding: 5px 13px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); white-space: nowrap; font-size: 12px; }
 .upstream-resource-tabs button.active { background: var(--panel); color: var(--text); box-shadow: 0 1px 3px rgb(34 43 52 / 6%); }
 .upstream-resource-tabs .icon { width: 15px; height: 15px; }
@@ -59,16 +59,16 @@
 #tab-upstreams .upstream-filters input, #tab-upstreams .upstream-filters select { min-height: 36px; height: 36px; border: 1px solid var(--border); background-color: var(--bg); border-radius: 9px; font-size: 12px; }
 #tab-upstreams .upstream-filters input { box-shadow: 0 1px 2px rgb(34 43 52 / 5%); padding-left: 35px; }
 #tab-upstreams .upstream-filters select { width: 100%; padding: 6px 10px; color: var(--text); }
-#tab-upstreams .upstream-filters .icon-btn { height: 36px; width: 36px; background: #eae8e7; border-radius: 9px; }
+#tab-upstreams .upstream-filters .icon-btn { height: 36px; width: 36px; background: var(--accent-soft); border-radius: 9px; }
 #upstreamSortDirection.is-descending .icon { transform: rotate(180deg); }
 .upstream-list-meta { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 36px; color: var(--muted); font-size: 12px; }
 .upstream-view-switch { display: flex; gap: 3px; }
 .upstream-view-switch button { min-height: 32px; padding: 5px 13px; border: 0; border-radius: 11px; background: transparent; font-size: 12px; }
-.upstream-view-switch button[aria-pressed="true"] { background: #eae8e7; color: var(--accent); }
-.upstream-bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; min-height: 42px; padding: 6px 14px; border: 1px solid #ebc9ba; border-radius: 9px; background: var(--accent-soft); font-size: 12px; }
+.upstream-view-switch button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.upstream-bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; min-height: 42px; padding: 6px 14px; border: 1px solid var(--accent-border); border-radius: 9px; background: var(--accent-soft); font-size: 12px; }
 .upstream-bulk-bar > span { margin-right: auto; }
 .upstream-bulk-bar .text-btn { color: var(--accent); }
-.upstream-table-shell { padding: 5px; border-radius: 12px; background: #eeeceb; }
+.upstream-table-shell { padding: 5px; border-radius: 12px; background: var(--surface-soft); }
 .upstream-table-shell .table-wrap { border-radius: 8px; }
 #tab-upstreams #upsTable { min-width: 1020px; table-layout: fixed; }
 #tab-upstreams #upsTable th { padding: 8px 10px; font-size: 11px; }
@@ -82,12 +82,12 @@
 #tab-upstreams #upsTable th:nth-child(8) { width: 110px; }
 #tab-upstreams #upsTable th:nth-child(9) { width: 44px; }
 #tab-upstreams #upsTable td { padding: 13px 10px; height: 79px; background: var(--panel); font-size: 12px; }
-#tab-upstreams #upsTable tr:hover td { background: #fdfbf9; }
+#tab-upstreams #upsTable tr:hover td { background: var(--bg); }
 #tab-upstreams #upsTable tr:last-child td { border-bottom: 0; }
 #tab-upstreams #upsTable .upstream-select-cell { text-align: center; padding-inline: 6px; }
 #tab-upstreams #upsTable input[type="checkbox"] { vertical-align: middle; width: 15px; height: 15px; }
-#tab-upstreams #upsTable .upstream-is-disabled .upstream-identity { border-left: 3px solid #b4b2b0; padding-left: 9px; }
-#tab-upstreams #upsTable .upstream-is-warning .upstream-identity { border-left: 3px solid #e8a630; padding-left: 9px; }
+#tab-upstreams #upsTable .upstream-is-disabled .upstream-identity { border-left: 3px solid var(--control-border); padding-left: 9px; }
+#tab-upstreams #upsTable .upstream-is-warning .upstream-identity { border-left: 3px solid var(--history-amber); padding-left: 9px; }
 .upstream-identity { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
 .upstream-identity > .provider-icon { flex: 0 0 auto; width: 24px; height: 24px; border-radius: 6px; font: 600 11px var(--font); }
 .upstream-identity-text { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
@@ -102,10 +102,10 @@
 .upstream-health { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .upstream-health-line { display: flex; align-items: center; gap: 6px; width: 100%; }
 .upstream-health-bars { display: flex; gap: 2px; width: 112px; height: 13px; flex: 0 0 auto; }
-.upstream-health-bars > span { flex: 1; min-width: 2px; border-radius: 2px; background: #dbd9d8; }
-.upstream-health-bars .good { background: #20a86b; }
-.upstream-health-bars .mixed { background: #e1a530; }
-.upstream-health-bars .bad { background: #e56b56; }
+.upstream-health-bars > span { flex: 1; min-width: 2px; border-radius: 2px; background: var(--history-idle); }
+.upstream-health-bars .good { background: var(--history-green); }
+.upstream-health-bars .mixed { background: var(--history-amber); }
+.upstream-health-bars .bad { background: var(--history-red); }
 .upstream-health-rate { color: var(--muted); font-size: 10px; white-space: nowrap; }
 #tab-upstreams .upstream-health .badge { padding: 0 5px; font-size: 10px; font-weight: 400; line-height: 1.6; border-radius: 5px; }
 .upstream-failure-count { color: var(--red); font-size: 10px; }
