@@ -723,9 +723,30 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 	if info.agentPurge != nil || task.requestRedaction != nil && task.requestRedaction.Config.Mode != requestredact.ModeOff {
 		info.finalBody, info.finalFormat = reqBody, wireFormat
 	}
-	requestCtx, cancelCause := context.WithCancelCause(c.Request.Context())
+	requestCtx, cancelCause, cleanupRequestCtx := newRelayRequestContext(c.Request.Context(), task.stream, relayNetwork.NonStreamDisconnectTimeout)
+	defer cleanupRequestCtx()
+	defer func() {
+		if task.stream || c.Request.Context().Err() == nil {
+			return
+		}
+		keyName := ""
+		if value, ok := c.Get("apiKey"); ok {
+			if key, ok := value.(ApiKey); ok {
+				keyName = key.Name
+			}
+		}
+		fields := fmt.Sprintf("key=%s model=%s upstream=%s", keyName, task.model, info.UpstreamName)
+		if wrote && err == nil && info.Status >= 200 && info.Status < 300 {
+			log.Printf("[relay] non-stream client disconnected, upstream completed and billed %s", fields)
+			return
+		}
+		reason := relayFailureKind(info, err)
+		if errors.Is(context.Cause(requestCtx), errNonStreamDisconnectTimeout) {
+			reason = "disconnect wait timeout"
+		}
+		log.Printf("[relay] non-stream client disconnected, unbilled: %s %s", reason, fields)
+	}()
 	cancel := func() { cancelCause(context.Canceled) }
-	defer cancel()
 	req, err := http.NewRequestWithContext(requestCtx, c.Request.Method, url, bytes.NewReader(reqBody))
 	if err != nil {
 		return info, false, err

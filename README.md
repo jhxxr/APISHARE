@@ -240,6 +240,7 @@ Claude Code 结构化输出、Codex 配置说明、Gemini 与 cURL 示例、音�
 | `ADMIN_PATH` | `admin` | 空数据库首次启动时的默认后台路径 |
 | `UPSTREAM_HEADER_TIMEOUT_SEC` | `180` | 等待上游响应头的超时（秒） |
 | `UPSTREAM_IDLE_TIMEOUT_SEC` | `300` | 上游数据空闲超时（秒，0 为不限） |
+| `UPSTREAM_NONSTREAM_DISCONNECT_TIMEOUT_SEC` | `1800` | 非流式客户端断开后继续等待上游完成的最长时间（秒，0 为关闭并恢复断开即取消） |
 
 完整环境变量、代理池、动态请求头、模型映射与日志保留见 **[配置参考](docs/CONFIGURATION.md)**。
 

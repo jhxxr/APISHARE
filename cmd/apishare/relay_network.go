@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log"
@@ -17,6 +18,7 @@ type relayNetworkConfig struct {
 	DialTimeout, HeaderTimeout          time.Duration
 	BodyIdleTimeout, FirstOutputTimeout time.Duration
 	StreamKeepaliveInterval             time.Duration
+	NonStreamDisconnectTimeout          time.Duration
 }
 
 func networkEnvInt(name string, fallback, minimum, maximum int) int {
@@ -34,14 +36,49 @@ func networkEnvInt(name string, fallback, minimum, maximum int) int {
 
 func loadRelayNetworkConfig() relayNetworkConfig {
 	return relayNetworkConfig{
-		MaxIdleConns:            networkEnvInt("UPSTREAM_MAX_IDLE_CONNS", 256, 1, 65536),
-		MaxIdleConnsPerHost:     networkEnvInt("UPSTREAM_MAX_IDLE_CONNS_PER_HOST", 64, 1, 65536),
-		DialTimeout:             time.Duration(networkEnvInt("UPSTREAM_DIAL_TIMEOUT_SEC", 15, 1, 86400)) * time.Second,
-		HeaderTimeout:           time.Duration(networkEnvInt("UPSTREAM_HEADER_TIMEOUT_SEC", 180, 0, 86400)) * time.Second,
-		BodyIdleTimeout:         time.Duration(networkEnvInt("UPSTREAM_IDLE_TIMEOUT_SEC", 300, 0, 86400)) * time.Second,
-		FirstOutputTimeout:      time.Duration(networkEnvInt("UPSTREAM_FIRST_OUTPUT_TIMEOUT_SEC", 300, 0, 86400)) * time.Second,
-		StreamKeepaliveInterval: time.Duration(networkEnvInt("STREAM_KEEPALIVE_INTERVAL_SEC", 10, 0, 300)) * time.Second,
+		MaxIdleConns:               networkEnvInt("UPSTREAM_MAX_IDLE_CONNS", 256, 1, 65536),
+		MaxIdleConnsPerHost:        networkEnvInt("UPSTREAM_MAX_IDLE_CONNS_PER_HOST", 64, 1, 65536),
+		DialTimeout:                time.Duration(networkEnvInt("UPSTREAM_DIAL_TIMEOUT_SEC", 15, 1, 86400)) * time.Second,
+		HeaderTimeout:              time.Duration(networkEnvInt("UPSTREAM_HEADER_TIMEOUT_SEC", 180, 0, 86400)) * time.Second,
+		BodyIdleTimeout:            time.Duration(networkEnvInt("UPSTREAM_IDLE_TIMEOUT_SEC", 300, 0, 86400)) * time.Second,
+		FirstOutputTimeout:         time.Duration(networkEnvInt("UPSTREAM_FIRST_OUTPUT_TIMEOUT_SEC", 300, 0, 86400)) * time.Second,
+		StreamKeepaliveInterval:    time.Duration(networkEnvInt("STREAM_KEEPALIVE_INTERVAL_SEC", 10, 0, 300)) * time.Second,
+		NonStreamDisconnectTimeout: time.Duration(networkEnvInt("UPSTREAM_NONSTREAM_DISCONNECT_TIMEOUT_SEC", 1800, 0, 86400)) * time.Second,
 	}
+}
+
+var errNonStreamDisconnectTimeout = errors.New("non-stream client disconnect wait timeout")
+
+// Non-streaming attempts retain request values but outlive client cancellation.
+// The grace period starts only on disconnect, not when the attempt starts.
+func newRelayRequestContext(parent context.Context, stream bool, disconnectTimeout time.Duration) (context.Context, context.CancelCauseFunc, func()) {
+	// A client already disconnected before the attempt must not be decoupled and sent upstream.
+	if stream || disconnectTimeout <= 0 || parent.Err() != nil {
+		ctx, cancel := context.WithCancelCause(parent)
+		return ctx, cancel, func() { cancel(context.Canceled) }
+	}
+	ctx, cancel := context.WithCancelCause(context.WithoutCancel(parent))
+	var mu sync.Mutex
+	var timer *time.Timer
+	closed := false
+	stop := context.AfterFunc(parent, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !closed {
+			timer = time.AfterFunc(disconnectTimeout, func() { cancel(errNonStreamDisconnectTimeout) })
+		}
+	})
+	cleanup := func() {
+		mu.Lock()
+		closed = true
+		if timer != nil {
+			timer.Stop()
+		}
+		mu.Unlock()
+		stop()
+		cancel(context.Canceled)
+	}
+	return ctx, cancel, cleanup
 }
 
 func newRelayHTTPClient(config relayNetworkConfig) *http.Client {
