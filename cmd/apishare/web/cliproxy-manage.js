@@ -48,8 +48,42 @@ function syncPoolSelection() {
   $("coreImportButton").disabled=locked||stopped;
   document.querySelectorAll("#poolProviderCards button,.pool-other-grid button").forEach(node=>node.disabled=locked||stopped);
   document.querySelectorAll("[data-core-action],[data-account-proxy],[data-pending-remove]").forEach(node=>{
-    node.disabled=locked||(!coreUI.status?.running&&!node.hasAttribute("data-pending-remove")&&coreUI.poolID>0);
+    node.disabled=locked||(!coreUI.status?.running&&node.dataset.coreAction!=="download"&&!node.hasAttribute("data-pending-remove")&&coreUI.poolID>0);
   });
+}
+async function downloadPoolCredentials(names, button) {
+  const id = coreUI.poolID, epoch = coreUI.epoch;
+  if (!id || !names.length || poolManagement.busy || poolManagement.serverBusy) return;
+  if (names.length > 100) { toast("每次最多下载 100 个账号的凭据", "error"); return; }
+  const multiple = names.length > 1;
+  const confirmed = await askAction({
+    title: multiple ? "下载所选 " + names.length + " 个账号的凭据？" : "下载账号凭据？",
+    description: (multiple ? "ZIP 压缩包" : names[0]) + " 未加密，可能包含访问令牌、刷新令牌或私钥。请妥善保管，不要分享。",
+    confirm: multiple ? "下载 ZIP" : "下载 JSON"
+  });
+  if (!confirmed || epoch !== coreUI.epoch || id !== coreUI.poolID || !editorIsOpen()) return;
+  setBusy(button, true, "下载中…");
+  try {
+    const file = await api(poolAPI("credentials/download", id), {
+      method: "POST", body: JSON.stringify({names}), cache: "no-store", redirect: "error", download: true
+    });
+    if (epoch !== coreUI.epoch || id !== coreUI.poolID || !editorIsOpen()) return;
+    if (!file.size || file.type.split(";")[0] !== (multiple ? "application/zip" : "application/json")) {
+      throw new Error("未收到有效的凭据文件，请刷新后重试");
+    }
+    const url = URL.createObjectURL(file), link = document.createElement("a");
+    try {
+      link.href = url;
+      link.download = multiple ? "cliproxy-pool-" + id + ".zip" : names[0];
+      document.body.append(link);
+      link.click();
+    } finally {
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  } catch (error) {
+    if (epoch === coreUI.epoch) reportError(error, "凭据下载失败");
+  } finally { setBusy(button, false); }
 }
 async function openPoolBatch(action) {
   if(!poolManagement.selected.size||poolManagement.busy)return;

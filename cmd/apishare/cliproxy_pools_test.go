@@ -166,6 +166,7 @@ func TestManagedCLIProxyPoolsScopeAccountsAndProxyBindings(t *testing.T) {
 		{"PATCH", "credentials/status", `{"name":"only-a.json","disabled":false}`},
 		{"PATCH", "credentials/proxy", `{"name":"only-a.json","proxy_id":0}`},
 		{"POST", "credentials/refresh", `{"name":"only-a.json"}`},
+		{"POST", "credentials/download", `{"names":["only-a.json"]}`},
 		{"DELETE", "credentials?name=only-a.json", ""},
 		{"GET", "credentials/models?name=only-a.json", ""},
 		{"POST", "credentials/test", `{"name":"only-a.json","model":"any-model"}`},
@@ -186,6 +187,10 @@ func TestManagedCLIProxyPoolsScopeAccountsAndProxyBindings(t *testing.T) {
 	}
 	if response := proxyAdminRequest(router, "GET", scope(a, "credentials"), "", true); strings.Contains(response.Body.String(), "private-password") {
 		t.Fatal("account list exposed proxy credentials")
+	}
+	download := proxyAdminRequest(router, "POST", scope(a, "credentials/download"), `{"names":["only-a.json"]}`, true)
+	if download.Code != 200 || !strings.Contains(download.Body.String(), "PRIVATE-ACCESS") || strings.Contains(download.Body.String(), "private-password") {
+		t.Fatalf("live pool download did not isolate the account from its proxy: %d", download.Code)
 	}
 	if response := proxyAdminRequest(router, "DELETE", fmt.Sprintf("proxies/%d", proxy.ID), "", true); response.Code != 409 {
 		t.Fatalf("proxy in use was deleted: %d %s", response.Code, response.Body.String())

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,7 +12,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
+
+const maxCredentialBytes = 2 << 20
 
 func (m *Manager) Credentials(ctx context.Context) ([]Credential, error) {
 	if m.Running() {
@@ -101,8 +105,44 @@ func credentialWebsockets(raw json.RawMessage) *bool {
 	return nil
 }
 
-// ReadCredentials is used only for server-side transfer of a completed OAuth
-// login into its owning pool. Secret-bearing documents never enter API views.
+// ReadCredentialDocument reads only the requested persisted account. Unlike the
+// management view, this contains secrets and must not be used for listing.
+func (m *Manager) ReadCredentialDocument(name string) (map[string]json.RawMessage, error) {
+	if !filepath.IsLocal(name) || filepath.Base(name) != name || !strings.HasSuffix(name, ".json") {
+		return nil, os.ErrNotExist
+	}
+	root, err := os.OpenRoot(m.root)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	dir, err := root.Lstat("auths")
+	if err != nil || !dir.IsDir() {
+		return nil, os.ErrNotExist
+	}
+	path := filepath.Join("auths", name)
+	info, err := root.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, os.ErrNotExist
+	}
+	f, err := root.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) || opened.Size() > maxCredentialBytes {
+		return nil, fmt.Errorf("凭据文件已变更或过大")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxCredentialBytes+1))
+	var document map[string]json.RawMessage
+	if err != nil || len(raw) > maxCredentialBytes || json.Unmarshal(raw, &document) != nil || len(document) == 0 {
+		return nil, fmt.Errorf("无法读取账号凭据")
+	}
+	return document, nil
+}
+
+// ReadCredentials returns private documents for server-side pool operations.
 func (m *Manager) ReadCredentials() (map[string]json.RawMessage, error) {
 	dir := filepath.Join(m.root, "auths")
 	entries, err := os.ReadDir(dir)
@@ -118,7 +158,7 @@ func (m *Manager) ReadCredentials() (map[string]json.RawMessage, error) {
 			continue
 		}
 		info, err := entry.Info()
-		if err != nil || info.Size() > 2<<20 {
+		if err != nil || info.Size() > maxCredentialBytes {
 			return nil, fmt.Errorf("凭据文件无效或过大")
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))

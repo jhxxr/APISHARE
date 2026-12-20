@@ -322,13 +322,19 @@ func registerCLIProxyPoolRoutes(auth *gin.RouterGroup) {
 		}
 		c.Set("cliproxy_core", manager)
 		c.Set("cliproxy_pool_id", id)
+	})
+	// POST keeps account names out of URLs, but downloading must not mark the
+	// upstream healthy, change its revision or refresh a stopped pool.
+	group.POST("/credentials/download", downloadPoolCredentials)
+	group.Use(func(c *gin.Context) {
 		c.Next()
 		if c.Request.Method != "GET" && c.Writer.Status() < 300 {
+			manager := requestCLIProxyCore(c)
 			manager.Touch()
 			if manager.Running() {
 				_ = manager.RefreshRuntime(c.Request.Context())
 			}
-			healthMarkSuccess(id)
+			healthMarkSuccess(requestCLIProxyPoolID(c))
 			invalidatePublicOverviews()
 		}
 	})

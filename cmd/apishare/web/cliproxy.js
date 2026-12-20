@@ -1,4 +1,4 @@
-/* Account pools live inside the upstream editor. Secrets stay on the server. */
+/* Account views omit credentials. Only an explicit download returns a file. */
 const coreUI = { poolID: null, status: null, credentials: [], pending: [], busy: false, loginBusy: false, login: null, timer: null, refreshTimer: null, uptimeAccount: null, uptimeError: "", generation: 0, epoch: 0, defaultProxy: 0 };
 const poolProviders = [
   { id: "codex", name: "Codex", hint: "浏览器授权", brand: "openai.svg" },
@@ -155,7 +155,8 @@ async function importCoreCredential(input) {
 }
 
 async function coreAccountAction(action, item, button) {
-    if(poolManagement.busy||poolManagement.serverBusy)return;
+  if (poolManagement.busy || poolManagement.serverBusy) return;
+  if (action === "download") return downloadPoolCredentials([item.name], button);
   if (action === "delete" && !await askAction({title: "删除此账号凭据？", description: item.name + " 将从当前池移除，恢复需要重新授权或导入。", confirm: "删除账号", danger: true})) return;
   setBusy(button, true);
   try {

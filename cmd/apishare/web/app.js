@@ -97,7 +97,7 @@ function updateConnection(online) {
   $("connectionStatus").classList.toggle("offline", !online);
   $("connectionStatus").lastElementChild.textContent = online ? "网关已连接" : "连接异常";
 }
-async function api(path, options = {}) {
+async function api(path, {download = false, ...options} = {}) {
   let response;
   const formData = typeof FormData !== "undefined" && options.body instanceof FormData;
   try {
@@ -111,7 +111,7 @@ async function api(path, options = {}) {
     showLogin();
     throw new Error("unauthorized");
   }
-  const data = await response.json().catch(() => ({}));
+  const data = response.ok && download ? await response.blob() : await response.json().catch(() => ({}));
   if (!response.ok) {
     if (response.status >= 500) updateConnection(false);
     const error = new Error(data.error || "请求失败（" + response.status + "）");

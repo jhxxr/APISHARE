@@ -40,7 +40,11 @@ function poolCardUptimeHTML(item,index){
 }
 function poolCardMenuHTML(item,index){
   if(item.pending)return '<button type="button" class="account-card-more" data-pending-remove="'+item.pendingIndex+'" aria-label="移除待保存账号 '+esc(item.name)+'">'+icon("close")+'</button>';
-  return '<details class="account-card-menu"><summary aria-label="管理 '+esc(item.label||item.email||item.name)+'"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></summary><div><button type="button" data-card-settings="'+index+'">名称与备注</button><button type="button" data-core-action="toggle" data-index="'+index+'">'+(item.disabled?"启用账号":"停用账号")+'</button>'+(!item.runtime_only?'<button type="button" data-core-action="refresh" data-index="'+index+'">刷新授权凭据</button><button type="button" class="danger" data-core-action="delete" data-index="'+index+'">删除账号</button>':"")+'</div></details>';
+  const actions = !item.runtime_only && item.name ?
+    '<button type="button" data-core-action="download" data-index="'+index+'">下载凭据</button>'+
+    '<button type="button" data-core-action="refresh" data-index="'+index+'">刷新授权凭据</button>'+
+    '<button type="button" class="danger" data-core-action="delete" data-index="'+index+'">删除账号</button>' : "";
+  return '<details class="account-card-menu"><summary aria-label="管理 '+esc(item.label||item.email||item.name)+'"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></summary><div><button type="button" data-card-settings="'+index+'">名称与备注</button><button type="button" data-core-action="toggle" data-index="'+index+'">'+(item.disabled?"启用账号":"停用账号")+'</button>'+actions+'</div></details>';
 }
 function renderPoolAccountCards(rows,all){
   const grid=$("coreAccountsGrid"),stopped=coreUI.poolID&&coreUI.status&&!coreUI.status.running;
