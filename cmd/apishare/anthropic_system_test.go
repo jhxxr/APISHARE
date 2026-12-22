@@ -39,7 +39,9 @@ func anthropicSystemFixture(t *testing.T, stream bool) []byte {
 
 func TestAnthropicSystemMessagesRelay(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	const wantSystem = "System instruction\nUse explicit types.\nKeep answers concise. Include examples."
+	const wantSystem = "System instruction\nUse explicit types."
+	const midturnReminder = "Keep answers concise. Include examples."
+	const markedReminder = "<system-reminder>\n" + midturnReminder + "\n</system-reminder>"
 	for _, out := range protocolFormats {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s_stream_%t", out, stream), func(t *testing.T) {
@@ -53,6 +55,26 @@ func TestAnthropicSystemMessagesRelay(t *testing.T) {
 				}
 				if cr.InputText != "System instruction\n<u>Look" {
 					t.Errorf("mid-conversation instructions changed session fingerprint: %q", cr.InputText)
+				}
+				if out == FormatAnthropic {
+					// Native relay bypasses rendering. Check the converted representation separately.
+					rendered, err := renderProtocolRequest(out, cr, "mapped")
+					if err != nil {
+						t.Fatal(err)
+					}
+					var wire map[string]any
+					if err := json.Unmarshal(rendered, &wire); err != nil {
+						t.Fatal(err)
+					}
+					messages := array(wire["messages"])
+					if contentText(wire["system"]) != wantSystem || len(messages) != 3 || object(messages[2])["role"] != "user" {
+						t.Fatalf("unexpected Anthropic system or messages: %s", rendered)
+					}
+					parts := array(object(messages[2])["content"])
+					if len(parts) != 3 || object(parts[0])["type"] != "tool_result" || object(parts[1])["text"] != "Continue" ||
+						object(parts[2])["type"] != "text" || object(parts[2])["text"] != markedReminder {
+						t.Fatalf("expected Anthropic reminder after tool result: %v", parts)
+					}
 				}
 				upstreamCalled := false
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -69,19 +91,38 @@ func TestAnthropicSystemMessagesRelay(t *testing.T) {
 							return
 						}
 						var system string
+						var messages []any
+						wantCount, wantRole, wantText, field := 5, "system", midturnReminder, "content"
 						switch out {
 						case FormatOpenAIChat:
-							system = contentText(object(array(wire["messages"])[0])["content"])
-							object(array(wire["messages"])[0])["content"] = "System instruction"
+							messages = array(wire["messages"])
+							wantCount = 6
+							system = contentText(object(messages[0])["content"])
+							object(messages[0])["content"] = "System instruction"
 						case FormatOpenAIResponse:
 							system = str(wire["instructions"])
+							messages = array(wire["input"])
 							wire["instructions"] = "System instruction"
 						case FormatGemini:
 							system = contentText(object(wire["systemInstruction"])["parts"])
+							messages = array(wire["contents"])
+							wantRole, wantText, field = "user", markedReminder, "parts"
 							wire["systemInstruction"] = map[string]any{"parts": []any{map[string]any{"text": "System instruction"}}}
 						}
 						if system != wantSystem {
 							t.Errorf("outbound instructions lost: %q", system)
+						}
+						if len(messages) != wantCount {
+							t.Errorf("got %d messages, want %d: %v", len(messages), wantCount, messages)
+							return
+						}
+						prev := object(messages[wantCount-2])
+						if prev["role"] != "user" || contentText(prev[field]) != "Continue" {
+							t.Errorf("expected user continuation before reminder, got %v", prev)
+						}
+						last := object(messages[wantCount-1])
+						if last["role"] != wantRole || contentText(last[field]) != wantText {
+							t.Errorf("expected %s reminder after tool result, got %v", wantRole, last)
 						}
 						// Reuse independent image/tool wire checks after checking the added instructions.
 						r.Body = io.NopCloser(strings.NewReader(jsonText(wire)))

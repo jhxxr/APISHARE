@@ -29,9 +29,35 @@ func nativePrelude(format clientFormat) string {
 	}
 }
 
+func TestNativeSSEErrorClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name, payload string
+		clientError   bool
+	}{
+		{"invalid_request", `{"type":"error","code":"invalid_request","message":"invalid input"}`, true},
+		{"failed", `{"type":"response.failed","response":{"error":{"type":"invalid_request_error","message":"invalid input"}}}`, true},
+		{"overloaded", `{"type":"error","error":{"type":"overloaded_error"}}`, false},
+		{"unknown", `{"type":"response.failed","response":{"error":{"code":"unknown","message":"invalid_request"}}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			done, err := nativeSSETerminal(FormatOpenAIResponse, tc.payload)
+			var clientErr *upstreamClientError
+			if done || err == nil || errors.As(err, &clientErr) != tc.clientError {
+				t.Fatalf("unexpected terminal result: done=%t err=%T %v", done, err, err)
+			}
+			if tc.clientError && clientErr.Message != "invalid input" {
+				t.Fatalf("lost client error details: %+v", clientErr)
+			}
+			if !tc.clientError && err.Error() != "upstream stream returned an error" {
+				t.Fatalf("unexpected upstream error: %v", err)
+			}
+		})
+	}
+}
+
 func TestNativeInitialStreamFailureRetriesAnotherUpstream(t *testing.T) {
 	for _, format := range protocolFormats {
-		for _, failure := range []string{"eof", "error", "idle"} {
+		for _, failure := range []string{"eof", "error", "idle", "invalid_request"} {
 			t.Run(string(format)+"/"+failure, func(t *testing.T) {
 				modelsTestDB(t)
 				if failure == "idle" {
@@ -51,6 +77,13 @@ func TestNativeInitialStreamFailureRetriesAnotherUpstream(t *testing.T) {
 					fmt.Fprint(w, ": heartbeat\n\n"+nativePrelude(format))
 					if failure == "error" {
 						fmt.Fprint(w, "data: {\"error\":{\"message\":\"overloaded\"}}\n\n")
+					}
+					if failure == "invalid_request" {
+						payload := `{"error":{"type":"invalid_request_error","message":"invalid input"}}`
+						if format == FormatOpenAIResponse {
+							payload = `{"type":"response.failed","response":{"error":{"code":"invalid_request","message":"invalid input"}}}`
+						}
+						fmt.Fprintf(w, "data: %s\n\n", payload)
 					}
 					if failure == "idle" {
 						w.(http.Flusher).Flush()
@@ -91,6 +124,15 @@ func TestNativeInitialStreamFailureRetriesAnotherUpstream(t *testing.T) {
 				affinitySet(scopedSessionKey(key.ID, "sid:native-failover"), first.ID)
 				rec := httptest.NewRecorder()
 				router.ServeHTTP(rec, req)
+				if failure == "invalid_request" {
+					if failedCalls.Load() != 1 || goodCalls.Load() != 0 || rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid input") {
+						t.Fatalf("native client error: calls=%d/%d status=%d body=%s", failedCalls.Load(), goodCalls.Load(), rec.Code, rec.Body.String())
+					}
+					if healthFails(first.ID) != 0 || healthFails(second.ID) != 0 {
+						t.Fatal("client error penalized upstream health")
+					}
+					return
+				}
 				if failedCalls.Load() != 1 || goodCalls.Load() != 1 || rec.Code != 200 || rec.Body.String() != fixtureSSE(format) {
 					t.Fatalf("native failover failed: calls=%d/%d status=%d body=%s", failedCalls.Load(), goodCalls.Load(), rec.Code, rec.Body.String())
 				}

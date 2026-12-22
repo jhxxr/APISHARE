@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -149,6 +150,80 @@ func TestResponsesObjectArgumentsAndArrayToolOutput(t *testing.T) {
 	cr := parseCodexFixture(t, body)
 	if len(cr.Messages) != 3 || cr.Messages[1].Calls[0].Arguments != `{"path":"x.go"}` || !strings.Contains(cr.Messages[2].Text, "first") || !strings.Contains(cr.Messages[2].Text, "second") {
 		t.Fatalf("polymorphic tool history was lost: %+v", cr.Messages)
+	}
+}
+
+func TestResponsesInvalidRequestStreamFailureReturns400WithoutFailoverOrHealthPenalty(t *testing.T) {
+	modelsTestDB(t)
+	resetUpstreamHealthForTest()
+	if err := settingsSet("retry", "1"); err != nil {
+		t.Fatal(err)
+	}
+	key := &ApiKey{Name: "invalid SSE", Key: "invalid-sse-test", Enabled: true, Models: "alias"}
+	if err := dbInsertKey(key); err != nil {
+		t.Fatal(err)
+	}
+	failedCalls, successfulCalls := 0, 0
+	failed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		failedCalls++
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"type":"response.failed","response":{"error":{"code":"invalid_request_error","type":"invalid_request_error","message":"bad parameter"}}}`+"\n\n")
+	}))
+	defer failed.Close()
+	successful := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		successfulCalls++
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, fixtureSSE(FormatOpenAIChat))
+	}))
+	defer successful.Close()
+	first := fixtureUpstream(FormatOpenAIChat, failed.URL)
+	second := fixtureUpstream(FormatOpenAIChat, successful.URL)
+	first.Name, second.Name = "invalid", "unused"
+	for _, up := range []*Upstream{first, second} {
+		up.Enabled, up.Weight, up.Models = true, 1, "alias"
+		if err := dbInsertUpstream(up); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := `{"model":"alias","stream":true,"input":"hello"}`
+	cr := parseCodexFixture(t, body)
+	router := gin.New()
+	group := router.Group("/v1")
+	group.Use(keyAuth())
+	group.POST("/responses", relayHandler(FormatOpenAIResponse, false))
+	req := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+key.Key)
+	req.Header.Set("X-Session-Id", "invalid-stream-session")
+	affinitySet(scopedSessionKey(key.ID, sessionKeyFromCanon("/v1/responses", req.Header, cr)), first.ID)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || failedCalls != 1 || successfulCalls != 0 || !strings.Contains(rec.Body.String(), `"code":"invalid_request_error"`) || !strings.Contains(rec.Body.String(), `"type":"invalid_request_error"`) {
+		t.Fatalf("invalid request was retried or lost error detail: calls=%d/%d status=%d body=%s", failedCalls, successfulCalls, rec.Code, rec.Body.String())
+	}
+	if got := healthFails(first.ID); got != 0 {
+		t.Fatalf("invalid request penalized channel health: %d failures", got)
+	}
+}
+
+func TestProtocolSSEErrorClassificationIsConservative(t *testing.T) {
+	for _, tc := range []struct {
+		name, payload string
+		client        bool
+	}{
+		{"error event invalid", `{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}`, true},
+		{"response invalid code", `{"type":"response.failed","response":{"error":{"code":"invalid_request"}}}`, true},
+		{"overloaded", `{"type":"response.failed","response":{"error":{"code":"overloaded"}}}`, false},
+		{"server error", `{"type":"error","error":{"code":"server_error"}}`, false},
+		{"unknown", `{"type":"response.failed","response":{"error":{"code":"mystery"}}}`, false},
+		{"missing", `{"type":"response.failed","response":{"error":{"message":"failed"}}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := newProtocolDecoder(FormatOpenAIResponse).decode(tc.payload)
+			var clientErr *upstreamClientError
+			if errors.As(err, &clientErr) != tc.client {
+				t.Fatalf("classification mismatch: err=%v client=%v", err, errors.As(err, &clientErr))
+			}
+		})
 	}
 }
 

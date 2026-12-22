@@ -347,6 +347,10 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 				i--
 				continue
 			}
+			var clientErr *upstreamClientError
+			if errors.As(attemptErr, &clientErr) {
+				break
+			}
 			var redactErr *requestredact.Error
 			if errors.As(attemptErr, &redactErr) {
 				break
@@ -435,6 +439,35 @@ func nativeEndpoint(format clientFormat, cr *canonReq) string {
 	}
 }
 
+func writeProtocolClientError(c *gin.Context, format clientFormat, err *upstreamClientError) {
+	status := http.StatusBadRequest
+	message := err.Error()
+	var body any
+	switch format {
+	case FormatAnthropic:
+		typ := err.Type
+		if typ == "" {
+			typ = err.Code
+		}
+		if typ == "" {
+			typ = "invalid_request_error"
+		}
+		body = gin.H{"type": "error", "error": gin.H{"type": typ, "message": message}}
+	case FormatGemini:
+		body = gin.H{"error": gin.H{"code": status, "message": message, "status": "INVALID_ARGUMENT"}}
+	case FormatOpenAIResponse:
+		errorBody := gin.H{"message": message, "code": err.Code}
+		if err.Type != "" {
+			errorBody["type"] = err.Type
+		}
+		body = gin.H{"error": errorBody}
+	default:
+		errorBody := gin.H{"message": message, "type": err.Type, "code": err.Code}
+		body = gin.H{"error": errorBody}
+	}
+	c.JSON(status, body)
+}
+
 func finalizeCall(c *gin.Context, ak ApiKey, task *relayTask, info relayInfo, wrote bool, lastErr error, inputTokensEst int) {
 	if task.client == nil {
 		task.client = requestClientFor(c)
@@ -449,6 +482,11 @@ func finalizeCall(c *gin.Context, ak ApiKey, task *relayTask, info relayInfo, wr
 		insertFailureLog(ak, info, task, status, summary)
 	}
 	if !wrote {
+		var clientErr *upstreamClientError
+		if errors.As(lastErr, &clientErr) {
+			writeProtocolClientError(c, task.format, clientErr)
+			return
+		}
 		if errors.Is(lastErr, errUpstreamAtCapacity) {
 			writeUpstreamCapacity(c, task.format)
 			return
@@ -846,7 +884,8 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 	defer func() {
 		var toolLimit *upstreamToolLimitError
 		var redactionFailure *requestredact.Error
-		if c.Request.Context().Err() != nil || errors.Is(err, errDownstreamWrite) || errors.As(err, &toolLimit) || errors.As(err, &redactionFailure) {
+		var clientError *upstreamClientError
+		if c.Request.Context().Err() != nil || errors.Is(err, errDownstreamWrite) || errors.As(err, &toolLimit) || errors.As(err, &redactionFailure) || errors.As(err, &clientError) {
 			return
 		}
 		if up.isOpenCode() && rateLimit != nil && up.selectedKeyID == "" {

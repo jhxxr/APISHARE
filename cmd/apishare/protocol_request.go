@@ -217,7 +217,11 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 	var pendingReasoningIDs []string
 	var pendingReasoningItems []canonReasoning
 	pendingAssigned := false
+	conversationStarted := false
 	appendMessage := func(msg canonMsg) {
+		if msg.Role == "assistant" || msg.Role == "tool" {
+			conversationStarted = true
+		}
 		for _, c := range msg.Calls {
 			toolNames[c.ID] = c.Name
 		}
@@ -261,7 +265,12 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 			j := object(v)
 			role := str(j["role"])
 			if role == "system" || role == "developer" {
-				cr.System = joinSystem(cr.System, contentText(j["content"]))
+				text := contentText(j["content"])
+				if !conversationStarted {
+					cr.System = joinSystem(cr.System, text)
+				} else {
+					appendMessage(canonMsg{Role: role, Text: text, Parts: []canonPart{{Kind: "text", Text: text}}})
+				}
 				continue
 			}
 			msg := canonMsg{Role: role, ToolID: str(j["tool_call_id"]), ToolName: str(j["name"])}
@@ -298,6 +307,7 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 				j := object(v)
 				switch str(j["type"]) {
 				case "reasoning":
+					conversationStarted = true
 					if pendingAssigned {
 						pendingReasoning, pendingReasoningIDs = "", nil
 						pendingReasoningItems, pendingAssigned = nil, false
@@ -315,6 +325,7 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 					}
 					text := strings.Join(texts, "\n")
 					if text != "" {
+						conversationStarted = true
 						pendingReasoning = joinSystem(pendingReasoning, text)
 					}
 					pendingReasoningItems = append(pendingReasoningItems, canonReasoning{str(j["id"]), text})
@@ -324,7 +335,12 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 				case "", "message":
 					role := str(j["role"])
 					if role == "system" || role == "developer" {
-						cr.System = joinSystem(cr.System, contentText(j["content"]))
+						text := contentText(j["content"])
+						if !conversationStarted {
+							cr.System = joinSystem(cr.System, text)
+						} else {
+							appendMessage(canonMsg{Role: role, Text: text, Parts: []canonPart{{Kind: "text", Text: text}}})
+						}
 						continue
 					}
 					parts, err := parseCanonParts(format, j["content"])
@@ -384,9 +400,13 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 					}
 				}
 				if text := partsText(parts); text != "" {
-					cr.System = joinSystem(cr.System, text)
-					if len(cr.Messages) == 0 {
-						systemForInput = cr.System
+					if !conversationStarted {
+						cr.System = joinSystem(cr.System, text)
+						if len(cr.Messages) == 0 {
+							systemForInput = cr.System
+						}
+					} else {
+						appendMessage(canonMsg{Role: "system", Text: text, Parts: []canonPart{{Kind: "text", Text: text}}})
 					}
 				}
 				continue
@@ -518,7 +538,7 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 		}
 	}
 	for _, msg := range cr.Messages {
-		if msg.Role != "user" && msg.Role != "assistant" && msg.Role != "tool" {
+		if msg.Role != "user" && msg.Role != "assistant" && msg.Role != "tool" && msg.Role != "system" && msg.Role != "developer" {
 			return fmt.Errorf("invalid message role %q", msg.Role)
 		}
 		if msg.Role == "tool" && msg.ToolID == "" {
@@ -1050,6 +1070,11 @@ func renderProtocolRequest(format clientFormat, cr *canonReq, model string, outp
 			}
 		case FormatAnthropic:
 			role := msg.Role
+			if role == "system" || role == "developer" {
+				role = "user"
+				text := partsText(messageParts(msg))
+				parts = []any{map[string]any{"type": "text", "text": "<system-reminder>\n" + text + "\n</system-reminder>"}}
+			}
 			if role == "tool" {
 				role = "user"
 				parts = []any{map[string]any{"type": "tool_result", "tool_use_id": msg.ToolID, "content": parts}}
@@ -1069,6 +1094,10 @@ func renderProtocolRequest(format clientFormat, cr *canonReq, model string, outp
 			}
 		case FormatGemini:
 			role := "user"
+			if msg.Role == "system" || msg.Role == "developer" {
+				text := partsText(messageParts(msg))
+				parts = []any{map[string]any{"text": "<system-reminder>\n" + text + "\n</system-reminder>"}}
+			}
 			if msg.Role == "assistant" {
 				role = "model"
 			}

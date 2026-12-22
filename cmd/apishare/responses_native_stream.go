@@ -113,6 +113,9 @@ func nativeSSETerminal(format clientFormat, payload string) (bool, error) {
 func nativeSSETerminalObject(format clientFormat, event map[string]any) (bool, error) {
 	response := object(event["response"])
 	if event["error"] != nil || str(event["type"]) == "error" || str(event["type"]) == "response.failed" || response["error"] != nil || str(response["status"]) == "failed" {
+		if detail := protocolErrorDetails(jsonText(event)); isDeterministicClientError(detail) {
+			return false, detail
+		}
 		return false, fmt.Errorf("upstream stream returned an error")
 	}
 	switch format {
