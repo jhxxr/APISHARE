@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -133,7 +134,11 @@ func protocolReasoningEffort(target clientFormat, cr *canonReq) string {
 	if cr.ReasoningEffort != "" || cr.ThinkingBudget == nil || (target != FormatOpenAIChat && target != FormatOpenAIResponse) {
 		return cr.ReasoningEffort
 	}
-	switch budget := *cr.ThinkingBudget; {
+	return thinkingBudgetLevel(*cr.ThinkingBudget)
+}
+
+func thinkingBudgetLevel(budget int) string {
+	switch {
 	case budget <= 1024:
 		return "low"
 	case budget <= 8192:
@@ -151,6 +156,17 @@ func applyProtocolThinking(target clientFormat, cr *canonReq, model string, body
 		case FormatGemini:
 			if cr.ReasoningEffort != "" {
 				return unsupported("simultaneous fixed budget and reasoning effort on Gemini")
+			}
+			if strings.HasPrefix(name, "gemini-4-") {
+				level := thinkingBudgetLevel(budget)
+				if !slices.Contains(geminiThinkingLevels(name), level) {
+					return unsupported("fixed thinking budget on this Gemini model")
+				}
+				if budget <= 0 || budget > maxProtocolThinkingBudget {
+					return fmt.Errorf("thinking budget is outside the target model range")
+				}
+				geminiConfig["thinkingConfig"] = map[string]any{"thinkingLevel": level}
+				return nil
 			}
 			max, min := 24576, 0
 			if strings.HasPrefix(name, "gemini-2.5-pro") {
@@ -186,11 +202,7 @@ func applyProtocolThinking(target clientFormat, cr *canonReq, model string, body
 			}
 			geminiConfig["thinkingConfig"] = map[string]any{"thinkingBudget": 0}
 		} else if cr.ReasoningEffort != "" {
-			allowed := false
-			for _, level := range geminiThinkingLevels(name) {
-				allowed = allowed || level == cr.ReasoningEffort
-			}
-			if !allowed {
+			if !slices.Contains(geminiThinkingLevels(name), cr.ReasoningEffort) {
 				return unsupported("this reasoning effort on the Gemini model")
 			}
 			geminiConfig["thinkingConfig"] = map[string]any{"thinkingLevel": cr.ReasoningEffort}
@@ -228,6 +240,8 @@ func geminiThinkingLevels(model string) []string {
 		{"gemini-3.1-flash-lite-image", []string{"minimal", "high"}},
 		{"gemini-3.8-flash", []string{"low", "medium", "high"}},
 		{"gemini-4-argon", []string{"low", "medium", "high"}},
+		{"gemini-4-carbon", []string{"low", "medium", "high"}},
+		{"gemini-4-neon", []string{"low", "medium", "high"}},
 		{"gemini-3.6-flash", []string{"minimal", "low", "medium", "high"}},
 		{"gemini-3.5-flash-lite", []string{"minimal", "low", "medium", "high"}},
 		{"gemini-3.1-flash-lite", []string{"minimal", "low", "medium", "high"}},
