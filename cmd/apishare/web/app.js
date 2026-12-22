@@ -463,6 +463,10 @@ function renderDashboardCache() {
   $("cacheRead").textContent = fmtCompact(cache.read);
   $("cacheInput").textContent = fmtCompact(cache.input);
   $("cacheWrite").textContent = fmtCompact(cache.write);
+  $("cacheBreakdown").innerHTML = (dashboardCache.cache_breakdown || []).map((item) => {
+    const cells = [item.client, item.model, item.upstream, item.calls, Number(item.ratio).toFixed(1) + "%", fmtCompact(item.read)];
+    return "<tr>" + cells.map((value) => "<td>" + esc(value) + "</td>").join("") + "</tr>";
+  }).join("") || '<tr><td colspan="6" class="table-message">暂无数据</td></tr>';
 }
 function renderRankings() {
   Object.keys(rankListIDs).forEach((dimension) => {

@@ -121,7 +121,7 @@ func TestStructuredOutputSchemaValidationAndExceptions(t *testing.T) {
 		}
 	}
 	for _, response := range []*canonResponse{
-		{Blocks: []responseBlock{{Kind: "tool", Call: canonCall{"c", "read", `{}`}}}, Finish: "tool_calls"},
+		{Blocks: []responseBlock{{Kind: "tool", Call: canonCall{ID: "c", Name: "read", Arguments: `{}`}}}, Finish: "tool_calls"},
 		{Blocks: []responseBlock{{Kind: "text", Text: "refused"}}, Finish: "content_filter"},
 		{Blocks: []responseBlock{{Kind: "text", Text: `{"id":`}}, Finish: "length"},
 	} {

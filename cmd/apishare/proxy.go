@@ -133,6 +133,7 @@ func (i *relayInfo) protocolUsage() upstreamUsage {
 
 // relayTask 一次转发所需的全部上下文。
 type relayTask struct {
+	sessionKey                string
 	client                    *requestClientState
 	traceID                   string
 	failureBody               []byte
@@ -300,6 +301,7 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 		// messages from different users must not share an upstream, its key,
 		// or its proxy egress.
 		skey := scopedSessionKey(ak.ID, sessionKeyFromCanon(endpoint, c.Request.Header, cr))
+		task.sessionKey = skey
 
 		tried := map[int64]bool{}
 		triedKeys := map[string]bool{}
@@ -760,6 +762,9 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 	}
 	if info.agentPurge != nil || task.requestRedaction != nil && task.requestRedaction.Config.Mode != requestredact.ModeOff {
 		info.finalBody, info.finalFormat = reqBody, wireFormat
+	}
+	if wireFormat == FormatGemini {
+		observeGeminiPrefix(task.sessionKey, upModel, up.Name, reqBody)
 	}
 	requestCtx, cancelCause, cleanupRequestCtx := newRelayRequestContext(c.Request.Context(), task.stream, relayNetwork.NonStreamDisconnectTimeout)
 	defer cleanupRequestCtx()

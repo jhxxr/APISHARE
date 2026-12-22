@@ -186,6 +186,12 @@ CREATE TABLE IF NOT EXISTS session_affinity (
   upstream_id INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS thought_signatures (
+  call_id TEXT PRIMARY KEY,
+  signature TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_thought_signatures_expiry ON thought_signatures(expires_at);
 CREATE TABLE IF NOT EXISTS upstream_key_affinity (
   skey TEXT NOT NULL,
   upstream_id INTEGER NOT NULL,

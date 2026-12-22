@@ -111,7 +111,7 @@ func TestCodexToolSearchDiscoversToolsAndRestoresIdentity(t *testing.T) {
 	if !strings.Contains(cr.Messages[2].Text, "docs") {
 		t.Fatal("search result did not reach upstream history")
 	}
-	search := restoreResponseTool(responseBlock{Kind: "tool", Call: canonCall{"call_search", "tool_search", `{"query":"docs"}`}}, cr.ResponseTools)
+	search := restoreResponseTool(responseBlock{Kind: "tool", Call: canonCall{ID: "call_search", Name: "tool_search", Arguments: `{"query":"docs"}`}}, cr.ResponseTools)
 	item := responsesToolItem(search, "item_search")
 	if str(item["type"]) != "tool_search_call" || str(item["execution"]) != "client" || object(item["arguments"])["query"] != "docs" {
 		t.Fatalf("invalid client search call: %+v", item)
@@ -186,8 +186,8 @@ func TestCodexToolsRelayJSONAndFragmentedSSE(t *testing.T) {
 				cr.Stream = transport != "json"
 				upstreamResult := &canonResponse{Finish: "tool_calls", Usage: upstreamUsage{Prompt: 8, Completion: 9, InKnown: true, OutKnown: true}, Blocks: []responseBlock{
 					{Kind: "thinking", Text: "Need a patch"},
-					{Kind: "tool", Call: canonCall{"call_patch", "apply_patch", jsonText(map[string]any{"input": patch})}},
-					{Kind: "tool", Call: canonCall{"call_exec", "functions__exec_command", `{"cmd":"go test"}`}},
+					{Kind: "tool", Call: canonCall{ID: "call_patch", Name: "apply_patch", Arguments: jsonText(map[string]any{"input": patch})}},
+					{Kind: "tool", Call: canonCall{ID: "call_exec", Name: "functions__exec_command", Arguments: `{"cmd":"go test"}`}},
 				}}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.RequestURI() != nativeEndpoint(format, &canonReq{Model: "mapped", Stream: cr.Stream}) {

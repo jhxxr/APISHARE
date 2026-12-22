@@ -74,12 +74,24 @@ type dashboardRankings struct {
 	Upstreams []dashboardRankEntry `json:"upstreams"`
 }
 
+type dashboardCacheEntry struct {
+	Client   string  `json:"client"`
+	Model    string  `json:"model"`
+	Upstream string  `json:"upstream"`
+	Calls    int64   `json:"calls"`
+	Read     int64   `json:"read"`
+	Input    int64   `json:"input"`
+	Write    int64   `json:"write"`
+	Ratio    float64 `json:"ratio"`
+}
+
 type dashboardData struct {
-	GeneratedAt string            `json:"generated_at"`
-	KPI         dashboardKPI      `json:"kpi"`
-	Trend       dashboardTrend    `json:"trend"`
-	Cache       dashboardCache    `json:"cache"`
-	Rankings    dashboardRankings `json:"rankings"`
+	CacheBreakdown []dashboardCacheEntry `json:"cache_breakdown"`
+	GeneratedAt    string                `json:"generated_at"`
+	KPI            dashboardKPI          `json:"kpi"`
+	Trend          dashboardTrend        `json:"trend"`
+	Cache          dashboardCache        `json:"cache"`
+	Rankings       dashboardRankings     `json:"rankings"`
 }
 
 type dashboardWindow struct {
@@ -135,6 +147,31 @@ func ratePercent(successes, calls int64) float64 {
 		return 0
 	}
 	return float64(successes) / float64(calls) * 100
+}
+
+func queryDashboardCacheBreakdown(ctx context.Context, start time.Time) ([]dashboardCacheEntry, error) {
+	end := start.Add(dashboardTrendHours * time.Hour)
+	rows, err := db.QueryContext(ctx, `SELECT COALESCE(NULLIF(client_id,''),'unknown'), model, upstream_name, COUNT(*),
+ COALESCE(SUM(`+dashboardJSONTokens("$.usage.cache_read")+`),0) AS reads,
+ COALESCE(SUM(`+dashboardJSONTokens("$.usage.input")+`),0) AS inputs,
+ COALESCE(SUM(`+dashboardJSONTokens("$.usage.cache_write")+`),0) AS writes
+ FROM call_logs WHERE unixepoch(created_at)>=? AND unixepoch(created_at)<? AND status BETWEEN 200 AND 299
+ GROUP BY client_id, model, upstream_name HAVING reads+inputs+writes > 0
+ ORDER BY reads+inputs+writes DESC, client_id, model, upstream_name LIMIT 20`, start.Unix(), end.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	entries := make([]dashboardCacheEntry, 0, 20)
+	for rows.Next() {
+		var e dashboardCacheEntry
+		if err := rows.Scan(&e.Client, &e.Model, &e.Upstream, &e.Calls, &e.Read, &e.Input, &e.Write); err != nil {
+			return nil, err
+		}
+		e.Ratio = ratePercent(e.Read, e.Read+e.Input+e.Write)
+		entries = append(entries, e)
+	}
+	return entries, rows.Err()
 }
 
 type dashboardBucket struct {
@@ -453,8 +490,13 @@ func buildDashboard(ctx context.Context, now time.Time) (*dashboardData, error) 
 		cacheRatio = float64(cacheRead) / float64(cacheTotal) * 100
 	}
 
+	breakdown, err := queryDashboardCacheBreakdown(ctx, trendStart)
+	if err != nil {
+		return nil, err
+	}
 	result := &dashboardData{
-		GeneratedAt: now.Format(time.RFC3339),
+		CacheBreakdown: breakdown,
+		GeneratedAt:    now.Format(time.RFC3339),
 		KPI: dashboardKPI{
 			RPM: dashboardMetric{
 				Value:  rpmValue,

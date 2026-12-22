@@ -138,7 +138,7 @@ func TestAuditTopLevelToolNamesFitProviderLimitsAndRestoreIdentity(t *testing.T)
 	if len(cr.Tools) != 1 || len(cr.Tools[0].Name) > 64 || strings.Contains(cr.Tools[0].Name, ".") {
 		t.Fatalf("invalid provider tool name: %+v", cr.Tools)
 	}
-	block := restoreResponseTool(responseBlock{Kind: "tool", Call: canonCall{"c", cr.Tools[0].Name, "{}"}}, cr.ResponseTools)
+	block := restoreResponseTool(responseBlock{Kind: "tool", Call: canonCall{ID: "c", Name: cr.Tools[0].Name, Arguments: "{}"}}, cr.ResponseTools)
 	if block.Call.Name != name || block.Namespace != "" {
 		t.Fatal("tool alias lost the client's declared identity")
 	}
@@ -283,9 +283,9 @@ func TestAuditAnthropicParallelToolsHaveSequentialBlockLifecycle(t *testing.T) {
 	w := newProtocolStream(c, FormatAnthropic, "alias", false)
 	for _, delta := range []streamDelta{
 		{Key: "thinking", Block: responseBlock{Kind: "thinking", Text: "plan"}},
-		{Key: "a", Block: responseBlock{Kind: "tool", Call: canonCall{"a", "read", `{"path":`}}},
+		{Key: "a", Block: responseBlock{Kind: "tool", Call: canonCall{ID: "a", Name: "read", Arguments: `{"path":`}}},
 		{Key: "text", Block: responseBlock{Kind: "text", Text: "reading"}},
-		{Key: "b", Block: responseBlock{Kind: "tool", Call: canonCall{"b", "read", `{"path":"b.go"}`}}},
+		{Key: "b", Block: responseBlock{Kind: "tool", Call: canonCall{ID: "b", Name: "read", Arguments: `{"path":"b.go"}`}}},
 		{Key: "a", Block: responseBlock{Kind: "tool", Call: canonCall{Arguments: `"a.go"}`}}},
 	} {
 		if err := w.push(c, delta, upstreamUsage{}); err != nil {
@@ -343,7 +343,7 @@ func TestAuditInvalidStreamedAnthropicToolDoesNotComplete(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	w := newProtocolStream(c, FormatAnthropic, "alias", false)
-	w.push(c, streamDelta{Key: "tool", Block: responseBlock{Kind: "tool", Call: canonCall{"c", "read", `{"path":`}}}, upstreamUsage{})
+	w.push(c, streamDelta{Key: "tool", Block: responseBlock{Kind: "tool", Call: canonCall{ID: "c", Name: "read", Arguments: `{"path":`}}}, upstreamUsage{})
 	if err := w.finish(c, upstreamUsage{}, "tool_calls", ""); err == nil {
 		t.Fatal("invalid streamed tool was accepted")
 	}

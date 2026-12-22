@@ -220,7 +220,7 @@ func (d *protocolDecoder) decode(payload string) ([]streamDelta, upstreamUsage, 
 			}
 			d.announced[index] = true
 		}
-		out = append(out, streamDelta{fmt.Sprintf("tool_%d", index), responseBlock{Kind: "tool", Call: canonCall{c.ID, c.Name, args}}})
+		out = append(out, streamDelta{fmt.Sprintf("tool_%d", index), responseBlock{Kind: "tool", Call: canonCall{ID: c.ID, Name: c.Name, Arguments: args}}})
 		if d.format == FormatOpenAIResponse {
 			d.announced[index] = true
 		}
@@ -388,7 +388,13 @@ func (d *protocolDecoder) decode(payload string) ([]streamDelta, upstreamUsage, 
 				p := object(v)
 				if f := object(p["functionCall"]); f != nil {
 					index := len(d.tools)
-					tool(index, str(f["id"]), str(f["name"]), jsonText(f["args"]))
+					id := str(f["id"])
+					if id == "" {
+						// A signature may arrive in a later chunk, after the ID is sent.
+						id = protocolID("call_")
+					}
+					tool(index, id, str(f["name"]), jsonText(f["args"]))
+					rememberThoughtSignature(id, str(p["thoughtSignature"]))
 				} else if text, ok := p["text"].(string); ok {
 					kind := "text"
 					if p["thought"] == true {
@@ -396,7 +402,15 @@ func (d *protocolDecoder) decode(payload string) ([]streamDelta, upstreamUsage, 
 					}
 					add(fmt.Sprintf("%s_%d", kind, i), kind, text)
 				} else if p["thoughtSignature"] != nil && len(p) == 1 {
-					// Do not expose provider-specific signatures as text.
+					latest := -1
+					for index, call := range d.tools {
+						if index > latest && call.ID != "" {
+							latest = index
+						}
+					}
+					if latest >= 0 {
+						rememberThoughtSignature(d.tools[latest].ID, str(p["thoughtSignature"]))
+					}
 				} else {
 					return nil, u, unsupported("streamed Gemini non-text part")
 				}

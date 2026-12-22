@@ -98,7 +98,7 @@ func codexCLIResponsesToolLoop(t *testing.T, useWebSocket bool) {
 		result := &canonResponse{Finish: "stop", Usage: upstreamUsage{Prompt: 10, Completion: 10, InKnown: true, OutKnown: true}}
 		call := func(name, id, args string) {
 			result.Finish = "tool_calls"
-			result.Blocks = []responseBlock{{Kind: "tool", Call: canonCall{id, name, args}}}
+			result.Blocks = []responseBlock{{Kind: "tool", Call: canonCall{ID: id, Name: name, Arguments: args}}}
 		}
 		lastToolOutput := func() string {
 			msgs := array(wire["messages"])

@@ -85,9 +85,9 @@ func TestResponsesItemIDsMatchAcrossStreamEventsAndTerminal(t *testing.T) {
 	blocks := []responseBlock{
 		{Kind: "thinking", Text: "plan"},
 		{Kind: "text", Text: "hello"},
-		{Kind: "tool", ToolType: "function", Call: canonCall{"call_function", "read", `{}`}},
-		{Kind: "tool", ToolType: "custom", Call: canonCall{"call_custom", "apply_patch", `{"input":"patch"}`}},
-		{Kind: "tool", ToolType: "tool_search", Call: canonCall{"call_search", "tool_search", `{"query":"search"}`}},
+		{Kind: "tool", ToolType: "function", Call: canonCall{ID: "call_function", Name: "read", Arguments: `{}`}},
+		{Kind: "tool", ToolType: "custom", Call: canonCall{ID: "call_custom", Name: "apply_patch", Arguments: `{"input":"patch"}`}},
+		{Kind: "tool", ToolType: "tool_search", Call: canonCall{ID: "call_search", Name: "tool_search", Arguments: `{"query":"search"}`}},
 	}
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)

@@ -3,7 +3,7 @@ package main
 // 会话粘性：同一对话的所有请求固定路由到同一上游，保证上游 prompt cache 命中。
 //
 // 会话标识优先级：
-//  1. 客户端显式会话头（含 OpenCode）或请求体会话标识
+//  1. 客户端显式会话头（含 OpenCode）> metadata.session_id > conversation_id > Claude Code 会话 ID > prompt_cache_key
 //  2. 对话前缀指纹：hash(endpoint + model + system + 首条 user 消息)
 //     —— 同一对话的多轮请求共享相同前缀，因此指纹稳定。
 //
@@ -56,6 +56,7 @@ func affinityCleanupLoop() {
 	for {
 		time.Sleep(affinityCleanupInterval)
 		db.Exec(`DELETE FROM session_affinity WHERE expires_at < ?`, time.Now().Unix())
+		db.Exec(`DELETE FROM thought_signatures WHERE expires_at <= ?`, time.Now().Unix())
 		db.Exec(`DELETE FROM upstream_key_affinity WHERE expires_at < ?`, time.Now().Unix())
 		db.Exec(`DELETE FROM opencode_sessions WHERE expires_at < ?`, time.Now().Unix())
 	}

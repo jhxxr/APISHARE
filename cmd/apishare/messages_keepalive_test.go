@@ -286,8 +286,8 @@ func TestMessagesKeepaliveConvertedToolsAfterContent(t *testing.T) {
 			w := newProtocolStream(c, FormatAnthropic, "alias", false)
 			for _, delta := range []streamDelta{
 				{Key: "content", Block: responseBlock{Kind: firstKind, Text: "checking files"}},
-				{Key: "a", Block: responseBlock{Kind: "tool", Call: canonCall{"a", "read", `{"path":`}}},
-				{Key: "b", Block: responseBlock{Kind: "tool", Call: canonCall{"b", "read", `{"path":"b.go"}`}}},
+				{Key: "a", Block: responseBlock{Kind: "tool", Call: canonCall{ID: "a", Name: "read", Arguments: `{"path":`}}},
+				{Key: "b", Block: responseBlock{Kind: "tool", Call: canonCall{ID: "b", Name: "read", Arguments: `{"path":"b.go"}`}}},
 				{Key: "a", Block: responseBlock{Kind: "tool", Call: canonCall{Arguments: `"a.go"}`}}},
 			} {
 				if err := w.push(c, delta, upstreamUsage{}); err != nil {
