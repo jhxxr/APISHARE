@@ -671,6 +671,13 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 				reqBody = mapReasoningEffortBody(reqBody, wireFormat, effortLevels)
 			}
 		}
+		if wireFormat == FormatAnthropic && anthropicRejectsSampling(upModel) {
+			reqBody, err = shapeNativeAnthropic(reqBody)
+			if err != nil {
+				info.Status = http.StatusBadRequest
+				return info, false, &protocolConversionError{err}
+			}
+		}
 	} else {
 		// Each failover starts from the client's original effort, not the value
 		// mapped for the previous upstream.

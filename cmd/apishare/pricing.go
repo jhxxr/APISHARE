@@ -106,6 +106,10 @@ var builtInPricing = map[string]Price{
 	"deepseek-reasoner":         {In: 0.55, Out: 2.19},
 	"claude-sonnet-4-20250514":  {In: 3, Out: 15},
 	"claude-opus-4-20250514":    {In: 15, Out: 75},
+	"claude-opus-5-6":           {In: 4, Out: 20},
+	"claude-sonnet-5-6":         {In: 2, Out: 10},
+	"claude-opus-5.6":           {In: 4, Out: 20},
+	"claude-sonnet-5.6":         {In: 2, Out: 10},
 	"claude-3-5-haiku-20241022": {In: 0.8, Out: 4},
 	"glm-4.6":                   {In: 0.6, Out: 2.2},
 }

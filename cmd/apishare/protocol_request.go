@@ -661,8 +661,35 @@ func parseCanonParts(format clientFormat, v any) ([]canonPart, error) {
 	return out, nil
 }
 
+func isPlaceholderToolEntry(format clientFormat, entry any) bool {
+	if format != FormatOpenAIResponse && format != FormatAnthropic {
+		return false
+	}
+	if entry == nil {
+		return true
+	}
+	raw, exists := object(entry)["type"]
+	if raw == nil {
+		return exists
+	}
+	typ, ok := raw.(string)
+	if !ok {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case "none", "null":
+		return true
+	case "":
+		return format == FormatOpenAIResponse
+	}
+	return false
+}
+
 func parseCanonTools(cr *canonReq, format clientFormat, m map[string]any) error {
 	for _, v := range array(m["tools"]) {
+		if isPlaceholderToolEntry(format, v) {
+			continue
+		}
 		j := object(v)
 		if format == FormatGemini {
 			decls := array(j["functionDeclarations"])
@@ -695,7 +722,7 @@ func parseCanonTools(cr *canonReq, format clientFormat, m map[string]any) error 
 				return unsupported("Responses built-in tools")
 			}
 		case FormatAnthropic:
-			if typ := str(j["type"]); typ != "" && typ != "custom" {
+			if typ, exists := j["type"]; exists && typ != "" && typ != "custom" {
 				return unsupported("Anthropic server tools")
 			}
 			schemaKey = "input_schema"
@@ -1254,7 +1281,7 @@ func renderProtocolRequest(format clientFormat, cr *canonReq, model string, outp
 		if len(gc) > 0 {
 			m["generationConfig"] = gc
 		}
-	} else {
+	} else if format != FormatAnthropic || !anthropicRejectsSampling(model) {
 		if cr.Temperature != nil {
 			m["temperature"] = *cr.Temperature
 		}
