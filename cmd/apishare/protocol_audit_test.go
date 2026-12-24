@@ -247,7 +247,11 @@ func TestAuditGeminiInvalidFinishNeverLooksSuccessful(t *testing.T) {
 		if _, _, err := newProtocolDecoder(FormatGemini).decode(body); err == nil {
 			t.Fatal("malformed Gemini SSE accepted")
 		}
-		if _, err := nativeSSETerminal(FormatGemini, body); err == nil {
+		var event map[string]any
+		if err := json.Unmarshal([]byte(body), &event); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := nativeSSETerminalObject(FormatGemini, event); err == nil {
 			t.Fatal("native malformed Gemini counted as success")
 		}
 	}

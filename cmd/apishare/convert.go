@@ -220,14 +220,6 @@ func parseClientRequest(format clientFormat, body []byte, pathModel string) (*ca
 	return cr, err
 }
 
-func parseOpenAIChat(body []byte) (*canonReq, error) {
-	m, err := rawMap(body)
-	if err != nil {
-		return nil, err
-	}
-	return parseOpenAIChatRaw(m)
-}
-
 func parseOpenAIChatRaw(m map[string]json.RawMessage) (*canonReq, error) {
 	var model string
 	json.Unmarshal(m["model"], &model)
@@ -264,14 +256,6 @@ func parseOpenAIChatRaw(m map[string]json.RawMessage) (*canonReq, error) {
 		cr.InputText = buildInputText("", cr.Messages)
 	}
 	return cr, nil
-}
-
-func parseOpenAIResponses(body []byte) (*canonReq, error) {
-	m, err := rawMap(body)
-	if err != nil {
-		return nil, err
-	}
-	return parseOpenAIResponsesRaw(m, body)
 }
 
 func parseOpenAIResponsesRaw(m map[string]json.RawMessage, body []byte) (*canonReq, error) {
@@ -318,14 +302,6 @@ func parseOpenAIResponsesRaw(m map[string]json.RawMessage, body []byte) (*canonR
 	return cr, nil
 }
 
-func parseAnthropicMessages(body []byte) (*canonReq, error) {
-	m, err := rawMap(body)
-	if err != nil {
-		return nil, err
-	}
-	return parseAnthropicMessagesRaw(m, body)
-}
-
 func parseAnthropicMessagesRaw(m map[string]json.RawMessage, body []byte) (*canonReq, error) {
 	var typed struct {
 		Model       string   `json:"model"`
@@ -356,14 +332,6 @@ func parseAnthropicMessagesRaw(m map[string]json.RawMessage, body []byte) (*cano
 	}
 	cr.InputText = buildInputText(cr.System, cr.Messages)
 	return cr, nil
-}
-
-func parseGeminiBody(body []byte, pathModel string) (*canonReq, error) {
-	m, err := rawMap(body)
-	if err != nil {
-		return nil, err
-	}
-	return parseGeminiBodyRaw(m, pathModel)
 }
 
 func parseGeminiBodyRaw(m map[string]json.RawMessage, pathModel string) (*canonReq, error) {
@@ -558,16 +526,6 @@ func parseUpstreamNonStream(upType string, body []byte) (string, upstreamUsage) 
 	return text, u
 }
 
-// parseUpstreamSSEChunk 解析上游流式事件，返回增量文本与用量。
-// openai: chat.completion.chunk；anthropic: message_* 事件；gemini: generateContent 块。
-func parseUpstreamSSEChunk(upType, payload string) (string, upstreamUsage) {
-	var j map[string]any
-	if json.Unmarshal([]byte(payload), &j) != nil {
-		return "", upstreamUsage{}
-	}
-	return parseUpstreamSSEObject(upType, j)
-}
-
 func parseUpstreamSSEObject(upType string, j map[string]any) (string, upstreamUsage) {
 	switch upType {
 	case "anthropic":
@@ -641,15 +599,6 @@ func parseUpstreamSSEObject(upType string, j map[string]any) (string, upstreamUs
 		}
 		return delta, u
 	}
-}
-
-// parseResponsesSSEEvent 解析 OpenAI Responses API 的原生流式事件（仅原生透传时用于计费）。
-func parseResponsesSSEEvent(payload string) (string, upstreamUsage) {
-	var j map[string]any
-	if json.Unmarshal([]byte(payload), &j) != nil {
-		return "", upstreamUsage{}
-	}
-	return parseResponsesSSEObject(j)
 }
 
 func parseResponsesSSEObject(j map[string]any) (string, upstreamUsage) {

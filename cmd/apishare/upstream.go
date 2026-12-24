@@ -97,16 +97,6 @@ var upHealth = struct {
 	until map[int64]time.Time
 }{fails: map[int64]int{}, until: map[int64]time.Time{}}
 
-func healthMarkFailure(id int64) {
-	var up *Upstream
-	if db != nil {
-		if candidate, err := cachedRoutingUpstream(id); err == nil {
-			up = candidate
-		}
-	}
-	healthMarkFailureForUpstream(up, id, time.Time{})
-}
-
 func healthMarkFailureForUpstream(up *Upstream, id int64, retryAfter time.Time) {
 	if up != nil && up.CooldownDisabled {
 		return

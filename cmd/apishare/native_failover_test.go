@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -40,7 +41,11 @@ func TestNativeSSEErrorClassification(t *testing.T) {
 		{"unknown", `{"type":"response.failed","response":{"error":{"code":"unknown","message":"invalid_request"}}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			done, err := nativeSSETerminal(FormatOpenAIResponse, tc.payload)
+			var event map[string]any
+			if err := json.Unmarshal([]byte(tc.payload), &event); err != nil {
+				t.Fatal(err)
+			}
+			done, err := nativeSSETerminalObject(FormatOpenAIResponse, event)
 			var clientErr *upstreamClientError
 			if done || err == nil || errors.As(err, &clientErr) != tc.clientError {
 				t.Fatalf("unexpected terminal result: done=%t err=%T %v", done, err, err)

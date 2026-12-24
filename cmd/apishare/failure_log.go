@@ -477,7 +477,6 @@ func (e failureLogEntry) marshal(limit int) ([]byte, error) {
 		e.Request.Headers = nil
 		if b, ok := encode(); ok && len(b) < len(fixed) {
 			fixed, budget = b, limit-len(b)
-			requestBudget = shareFailureBudget(budget)
 		}
 	}
 

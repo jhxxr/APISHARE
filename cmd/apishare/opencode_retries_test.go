@@ -41,8 +41,8 @@ func TestOpenCodeRetryAfterCooldown(t *testing.T) {
 	if healthAvailable(up.ID) {
 		t.Fatal("rate-limited channel ignored Retry-After")
 	}
-	healthMarkFailure(up.ID)
-	healthMarkFailure(up.ID)
+	healthMarkFailureForUpstream(up, up.ID, time.Time{})
+	healthMarkFailureForUpstream(up, up.ID, time.Time{})
 	upHealth.Lock()
 	until := upHealth.until[up.ID]
 	upHealth.Unlock()

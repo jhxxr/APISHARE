@@ -73,7 +73,7 @@ func TestModelTestDefaultsAndCustomMessagesAcrossProtocols(t *testing.T) {
 				t.Fatal(err)
 			}
 			path := fmt.Sprintf("upstreams/%d/model-test", up.ID)
-			healthMarkFailure(up.ID)
+			healthMarkFailureForUpstream(up, up.ID, time.Time{})
 			fails := healthFails(up.ID)
 			for _, body := range []string{`{"model":"alias"}`, `{"model":"alias","message":" \n "}`, `{"model":"alias","message":"  请测试：\n返回 你好 👋  ","max_tokens":128}`, `{"model":"alias","stream":false}`} {
 				wantMessage, wantMax = "hi", 4096

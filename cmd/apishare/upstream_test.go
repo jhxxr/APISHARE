@@ -301,7 +301,7 @@ func TestUpstreamCustomCooldownConfigAndDisableForPool(t *testing.T) {
 	}
 	for i := 0; i < 6; i++ {
 		poolUp.markRelayFailure(502, time.Now().Add(time.Minute))
-		healthMarkFailure(poolUp.ID)
+		healthMarkFailureForUpstream(poolUp, poolUp.ID, time.Time{})
 	}
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)

@@ -83,7 +83,7 @@ func TestRelayHealthIgnoresClientErrorsAndCancellation(t *testing.T) {
 	up := &Upstream{ID: id, Type: "openai", BaseURL: server.URL}
 	task := &relayTask{format: FormatOpenAIChat, endpoint: "/v1/chat/completions", model: "review-model", nativeOnly: true, body: []byte(`{"model":"review-model"}`)}
 	healthMarkSuccess(id)
-	healthMarkFailure(id)
+	healthMarkFailureForUpstream(nil, id, time.Time{})
 	for _, canceled := range []bool{false, true} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		ctx, cancel := context.WithCancel(context.Background())
@@ -110,7 +110,7 @@ func TestHealthBackoffRemainsCapped(t *testing.T) {
 	healthMarkSuccess(id)
 	defer healthMarkSuccess(id)
 	for i := 0; i < 100; i++ {
-		healthMarkFailure(id)
+		healthMarkFailureForUpstream(nil, id, time.Time{})
 	}
 	upHealth.Lock()
 	remaining := time.Until(upHealth.until[id])
@@ -132,7 +132,7 @@ func TestDownstreamWriteFailureDoesNotCoolUpstream(t *testing.T) {
 	defer healthMarkSuccess(id)
 	for _, native := range []bool{true, false} {
 		healthMarkSuccess(id)
-		healthMarkFailure(id)
+		healthMarkFailureForUpstream(nil, id, time.Time{})
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n")

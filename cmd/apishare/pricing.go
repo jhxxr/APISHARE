@@ -533,11 +533,6 @@ func lookupModelPrice(s AppSettings, data map[string]Price, model string) (Price
 	return Price{}, "", false
 }
 
-func priceFor(model string, prompt, completion int) float64 {
-	p, _ := lookupPrice(model)
-	return costForUsage(billingUsage{Input: nonnegativeTokens(prompt), Output: nonnegativeTokens(completion)}, p).Total
-}
-
 // pricingRefresherLoop 启动时按需刷新（超过 24h 或为空），此后每小时检查一次。
 func pricingRefresherLoop() {
 	for {

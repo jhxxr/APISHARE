@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
 	"strings"
 	"sync"
 
@@ -16,8 +15,7 @@ import (
 )
 
 const (
-	requestRedactionPolicyKey  = "request_redaction_policy"
-	requestRedactionUserHeader = "X-APIShare-Request"
+	requestRedactionPolicyKey = "request_redaction_policy"
 )
 
 type requestRedactionPolicy struct {
@@ -92,19 +90,6 @@ type requestRedactionStage struct {
 	Findings []requestredact.Finding `json:"findings,omitempty"`
 	Status   string                  `json:"status,omitempty"`
 }
-
-type requestRedactionState struct {
-	Snapshot *requestRedactionSnapshot
-	Receipt  requestRedactionReceipt
-}
-
-type requestRedactionError struct {
-	status  int
-	code    string
-	message string
-}
-
-func (e *requestRedactionError) Error() string { return e.message }
 
 var requestRedactionConfigMu sync.Mutex
 
@@ -856,21 +841,4 @@ func registerAdminRequestRedactionRoutes(auth *gin.RouterGroup) {
 		}
 		c.JSON(http.StatusOK, gin.H{"policy_source": "global", "enabled": policy.Mode != requestredact.ModeOff, "result": requestRedactionDryRunView(result)})
 	})
-}
-
-func normalizeRequestRedactionKeyScope(ids []int64, keys []ApiKey) []int64 {
-	allowed := map[int64]bool{}
-	for _, key := range keys {
-		if key.XAuthUser == nil {
-			allowed[key.ID] = true
-		}
-	}
-	out := make([]int64, 0, len(ids))
-	for _, id := range ids {
-		if allowed[id] {
-			out = append(out, id)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out
 }

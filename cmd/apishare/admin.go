@@ -922,11 +922,11 @@ func registerAdminRoutes(r *gin.Engine) {
 			c.JSON(400, gin.H{"ok": false, "error": "invalid probe request"})
 			return
 		}
-		typ, base, key := u.Type, u.BaseURL, u.APIKey
+		typ, base := u.Type, u.BaseURL
 		if strings.TrimSpace(req.Type) != "" {
 			typ = strings.TrimSpace(req.Type)
 		}
-		key = u.openCodeKeyForType(typ)
+		key := u.openCodeKeyForType(typ)
 		if strings.TrimSpace(req.BaseURL) != "" {
 			base = strings.TrimSpace(req.BaseURL)
 		}
