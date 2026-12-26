@@ -37,6 +37,10 @@ func main() {
 		fmt.Println("failed to open database:", err)
 		os.Exit(1)
 	}
+	if err := enableReadDB(dbPath); err != nil {
+		fmt.Println("warning: read pool disabled, falling back to single connection:", err)
+	}
+	defer closeReadDB()
 	if err := loadSettingsCache(); err != nil {
 		fmt.Println("failed to load settings:", err)
 	}

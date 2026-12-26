@@ -139,7 +139,7 @@ func queryClientStats(ctx context.Context, period string, now time.Time) (*clien
 	args = append(args, archiveArgs...)
 	// One read snapshot prevents double counting while retention moves rows
 	// between detail and archive tables in a concurrent transaction.
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := roDB().BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +338,7 @@ func queryIPStatsFromValues(ctx context.Context, values url.Values, now time.Tim
 		result.End = end.In(beijingLocation).Format(time.RFC3339)
 	}
 
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := roDB().BeginTx(ctx, nil)
 	if err != nil {
 		return nil, 500, fmt.Errorf("无法读取 IP 统计")
 	}

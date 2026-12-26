@@ -165,7 +165,7 @@ func parseLogQuery(values url.Values) (logQuery, error) {
 }
 
 func queryLogs(ctx context.Context, query logQuery) (*logQueryResult, error) {
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := roDB().BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}

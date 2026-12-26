@@ -142,25 +142,30 @@ func buildModelOverview() (*modelOverviewResponse, error) {
 		}
 	}
 
-	tx, err := db.Begin()
+	tx, err := roDB().Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 
-	// Only calls from sources the current configuration still serves are
-	// counted; rows from retired channels are dropped by serves below.
-	rows, err := tx.Query(`SELECT model,upstream_id,upstream_name,COUNT(*),
-		SUM(CASE WHEN status BETWEEN 200 AND 299 THEN 1 ELSE 0 END)
+	modelTPS := make(map[string][2]int64)
+	// Combine call/success counts and token-generation speed into a single pass
+	// over the 24-hour window; rows from retired channels are dropped by serves.
+	rows, err := tx.Query(`SELECT model,upstream_id,MAX(upstream_name),COUNT(*),
+		SUM(CASE WHEN status BETWEEN 200 AND 299 THEN 1 ELSE 0 END),
+		COALESCE(SUM(CASE WHEN status BETWEEN 200 AND 299 AND duration_ms>0 AND completion_tokens>0 THEN completion_tokens ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN status BETWEEN 200 AND 299 AND duration_ms>0 AND completion_tokens>0 THEN
+		 CASE WHEN first_token_ms>0 AND (duration_ms-first_token_ms)*10>=duration_ms THEN duration_ms-first_token_ms ELSE duration_ms END
+		ELSE 0 END),0)
 		FROM call_logs WHERE unixepoch(created_at) BETWEEN ? AND ?
-		GROUP BY model,upstream_id,upstream_name`, windowStart.Unix(), now.Unix())
+		GROUP BY model,upstream_id`, windowStart.Unix(), now.Unix())
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var model, name string
-		var upstreamID, calls, successes int64
-		if err := rows.Scan(&model, &upstreamID, &name, &calls, &successes); err != nil {
+		var upstreamID, calls, successes, completion, generating int64
+		if err := rows.Scan(&model, &upstreamID, &name, &calls, &successes, &completion, &generating); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -173,6 +178,13 @@ func buildModelOverview() (*modelOverviewResponse, error) {
 		}
 		source.Calls += calls
 		source.Successes += successes
+		if completion > 0 || generating > 0 {
+			source.AvgTPS = averageTPS(completion, generating)
+			sum := modelTPS[model]
+			sum[0] += completion
+			sum[1] += generating
+			modelTPS[model] = sum
+		}
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -203,39 +215,6 @@ func buildModelOverview() (*modelOverviewResponse, error) {
 		}
 		source := sourceFor(model, upstreamID)
 		source.LastStatus, source.LastCall = status, at
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	rows.Close()
-
-	modelTPS := make(map[string][2]int64)
-	rows, err = tx.Query(`SELECT model,upstream_id,COALESCE(SUM(completion_tokens),0),
-		COALESCE(SUM(CASE WHEN first_token_ms>0 AND (duration_ms-first_token_ms)*10>=duration_ms
-		 THEN duration_ms-first_token_ms ELSE duration_ms END),0)
-		FROM call_logs
-		WHERE status BETWEEN 200 AND 299 AND duration_ms>0 AND completion_tokens>0
-		 AND unixepoch(created_at) BETWEEN ? AND ?
-		GROUP BY model,upstream_id`, windowStart.Unix(), now.Unix())
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var model string
-		var upstreamID, completion, generating int64
-		if err := rows.Scan(&model, &upstreamID, &completion, &generating); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if !serves(model, upstreamID) {
-			continue
-		}
-		sourceFor(model, upstreamID).AvgTPS = averageTPS(completion, generating)
-		sum := modelTPS[model]
-		sum[0] += completion
-		sum[1] += generating
-		modelTPS[model] = sum
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
