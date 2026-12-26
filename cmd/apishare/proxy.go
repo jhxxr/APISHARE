@@ -306,7 +306,7 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 		var conversionErr error
 		upstreamAttempted := false
 		attempts := normalAttempts
-		capacityFallbackUsed := false
+		capacityReroutes := 0
 
 		for i := 0; i < attempts; i++ {
 			if err := c.Request.Context().Err(); err != nil {
@@ -338,12 +338,12 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 				} else {
 					tried[up.ID] = true
 				}
-				// One local capacity reroute per network-attempt round. Routing
+				// Bounded local capacity reroutes per network-attempt round. Routing
 				// also records tried suppliers/credentials, so none can repeat.
-				if capacityFallbackUsed {
+				if capacityReroutes >= maxLocalCapacityReroutes {
 					break
 				}
-				capacityFallbackUsed = true
+				capacityReroutes++
 				i--
 				continue
 			}
@@ -368,7 +368,7 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 			if attemptWasFirstOutputFallback {
 				firstOutputFallbackPending = false
 			}
-			capacityFallbackUsed = false
+			capacityReroutes = 0
 			upstreamAttempted = true
 			var toolLimit *upstreamToolLimitError
 			if errors.As(attemptErr, &toolLimit) {
@@ -823,6 +823,8 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 		return info, false, admissionErr
 	}
 	defer release()
+	finishTelemetry := beginUpstreamTelemetry(up)
+	defer finishTelemetry(0, false)
 	start := time.Now()
 	info.startedAt = start
 	// 总耗时覆盖整个转发过程（含流式输出），与只计到响应头的 LatencyMS 区分。
@@ -835,7 +837,7 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 	}
 	if err != nil {
 		if up.selectedKeyID != "" {
-			up.markRelayFailure(0, time.Time{})
+			up.markRelayFailure(0, time.Time{}, start)
 		}
 		return info, false, err
 	}
@@ -844,6 +846,11 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 	// Count actual attempts, including interrupted streams, but never penalize
 	// an upstream for client cancellation or request/configuration validation.
 	defer func() {
+		telemetryLatency := info.FirstTokenMS
+		if telemetryLatency <= 0 {
+			telemetryLatency = info.LatencyMS
+		}
+		finishTelemetry(telemetryLatency, err == nil && info.Status >= 200 && info.Status < 300)
 		var toolLimit *upstreamToolLimitError
 		var redactionFailure *requestredact.Error
 		if c.Request.Context().Err() != nil || errors.Is(err, errDownstreamWrite) || errors.As(err, &toolLimit) || errors.As(err, &redactionFailure) {
@@ -853,7 +860,7 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 			return
 		}
 		if err != nil || isRetryableStatus(info.Status) {
-			up.markRelayFailure(info.Status, retryAfter)
+			up.markRelayFailure(info.Status, retryAfter, start)
 		} else if info.Status >= 200 && info.Status < 300 {
 			up.markRelaySuccess(start)
 			markOpenCodeRateSuccess(up, start)
@@ -950,14 +957,10 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 	defer resp.Body.Close()
 	info.Status = resp.StatusCode
 	info.failureHTTPStatus = resp.StatusCode
-	if up.selectedKeyID != "" && isRetryableStatus(info.Status) {
+	if isRetryableStatus(info.Status) {
 		retryAfter = retryAfterHeader(resp.Header)
 	}
-	if up.Type == "cline" && isRetryableStatus(info.Status) {
-		retryAfter = openCodeRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-	}
 	if up.isOpenCode() && isRetryableStatus(info.Status) {
-		retryAfter = openCodeRetryAfter(resp.Header.Get("Retry-After"), time.Now())
 		if info.Status == http.StatusTooManyRequests && !up.CooldownDisabled {
 			rateLimit = recordOpenCodeRateLimit(up, retryAfter)
 			current, currentErr := cachedRoutingUpstream(up.ID)

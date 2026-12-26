@@ -584,6 +584,7 @@ func (s *responsesWSSession) dial(ctx context.Context, model string, task *relay
 	}
 	key := scopedSessionKey(s.keyID, sessionKeyFromCanon("/v1/responses", s.c.Request.Header, &canonReq{Model: model, SessionID: s.sessionID}))
 	var lastErr error
+	capacityReroutes := 0
 	for attempt := 0; attempt <= getSettings().Retry; attempt++ {
 		up, err := pickSessionUpstream(FormatOpenAIResponse, model, key, tried, triedKeys, true, nil)
 		if err != nil {
@@ -617,19 +618,28 @@ func (s *responsesWSSession) dial(ctx context.Context, model string, task *relay
 			// pickSessionUpstream already marked the selected credential tried;
 			// a key-level race must not exclude other keys in the same supplier.
 			lastErr = admissionErr
+			if capacityReroutes < maxLocalCapacityReroutes {
+				capacityReroutes++
+				attempt--
+			}
 			continue
 		}
+		capacityReroutes = 0
 		dialCtx, cancel := context.WithTimeout(ctx, relayNetwork.DialTimeout)
 		start := time.Now()
+		finishTelemetry := beginUpstreamTelemetry(up)
 		conn, response, err := websocket.Dial(dialCtx, upstreamURL(up.BaseURL, "/v1/responses"), &websocket.DialOptions{HTTPClient: client, HTTPHeader: headers})
 		cancel()
+		latencyMS := time.Since(start).Milliseconds()
 		if err == nil {
+			finishTelemetry(latencyMS, true)
 			conn.SetReadLimit(maxBodyBytes)
 			turn.release = release
 			affinitySet(key, up.ID)
 			up.markRelaySuccess(start)
 			return conn, nil
 		}
+		finishTelemetry(latencyMS, false)
 		lastErr = err
 		release()
 		if response != nil && response.Body != nil {
@@ -644,7 +654,7 @@ func (s *responsesWSSession) dial(ctx context.Context, model string, task *relay
 			if response != nil {
 				status, retryAt = response.StatusCode, retryAfterHeader(response.Header)
 			}
-			up.markRelayFailure(status, retryAt)
+			up.markRelayFailure(status, retryAt, start)
 		} else {
 			tried[up.ID] = true
 		}

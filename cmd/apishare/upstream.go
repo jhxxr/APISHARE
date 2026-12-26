@@ -2,9 +2,9 @@ package main
 
 import (
 	"errors"
-	"math/rand"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -91,11 +91,28 @@ func (u *Upstream) cooldownBackoff(failures int, forKey bool) (time.Duration, bo
 	return backoff, true
 }
 
+var upHealthCount atomic.Int64
+
 var upHealth = struct {
 	sync.Mutex
-	fails map[int64]int
-	until map[int64]time.Time
-}{fails: map[int64]int{}, until: map[int64]time.Time{}}
+	fails    map[int64]int
+	until    map[int64]time.Time
+	failedAt map[int64]time.Time
+	cooledAt map[int64]time.Time
+}{
+	fails:    map[int64]int{},
+	until:    map[int64]time.Time{},
+	failedAt: map[int64]time.Time{},
+	cooledAt: map[int64]time.Time{},
+}
+
+func syncUpHealthCountLocked() {
+	count := int64(len(upHealth.fails))
+	if int64(len(upHealth.until)) > count {
+		count = int64(len(upHealth.until))
+	}
+	upHealthCount.Store(count)
+}
 
 func healthMarkFailure(id int64) {
 	var up *Upstream
@@ -104,35 +121,94 @@ func healthMarkFailure(id int64) {
 			up = candidate
 		}
 	}
-	healthMarkFailureForUpstream(up, id, time.Time{})
+	healthMarkFailureAt(up, id, time.Time{}, time.Time{})
 }
 
 func healthMarkFailureForUpstream(up *Upstream, id int64, retryAfter time.Time) {
+	healthMarkFailureAt(up, id, retryAfter, time.Time{})
+}
+
+func healthMarkFailureAt(up *Upstream, id int64, retryAfter, startedAt time.Time) {
 	if up != nil && up.CooldownDisabled {
 		return
 	}
+	now := time.Now()
 	upHealth.Lock()
 	defer upHealth.Unlock()
+	if upHealth.failedAt == nil {
+		upHealth.failedAt = map[int64]time.Time{}
+	}
+	if upHealth.cooledAt == nil {
+		upHealth.cooledAt = map[int64]time.Time{}
+	}
+	if len(upHealth.fails) == 0 && len(upHealth.until) == 0 {
+		clear(upHealth.failedAt)
+		clear(upHealth.cooledAt)
+	}
+	existingFails := upHealth.fails[id]
+	existingUntil := upHealth.until[id]
+	hasActive := existingFails > 0 || !existingUntil.IsZero()
+	if !hasActive {
+		delete(upHealth.failedAt, id)
+		delete(upHealth.cooledAt, id)
+	}
+	// Cohort protection: concurrent requests started before or at the instant this
+	// cooldown began must not compound failure streaks and jump backoff to the cap.
+	if !startedAt.IsZero() && hasActive && !upHealth.cooledAt[id].IsZero() && !startedAt.After(upHealth.cooledAt[id]) && now.Before(existingUntil) {
+		if retryAfter.After(existingUntil) {
+			upHealth.until[id] = retryAfter
+		}
+		if now.After(upHealth.failedAt[id]) {
+			upHealth.failedAt[id] = now
+		}
+		syncUpHealthCountLocked()
+		return
+	}
 	upHealth.fails[id]++
 	n := upHealth.fails[id]
+	upHealth.failedAt[id] = now
 	if backoff, cool := up.cooldownBackoff(n, false); cool {
-		until := time.Now().Add(backoff)
+		until := now.Add(backoff)
 		if retryAfter.After(until) {
 			until = retryAfter
 		}
 		if until.After(upHealth.until[id]) {
 			upHealth.until[id] = until
 		}
+		upHealth.cooledAt[id] = now
 	} else if !retryAfter.IsZero() && retryAfter.After(upHealth.until[id]) {
 		upHealth.until[id] = retryAfter
+		upHealth.cooledAt[id] = now
 	}
+	syncUpHealthCountLocked()
 }
 
 func healthMarkSuccess(id int64) {
+	healthMarkSuccessAt(id)
+}
+
+func healthMarkSuccessAt(id int64, startedAt ...time.Time) {
 	upHealth.Lock()
 	defer upHealth.Unlock()
+	if len(upHealth.fails) == 0 && len(upHealth.until) == 0 {
+		clear(upHealth.failedAt)
+		clear(upHealth.cooledAt)
+		upHealthCount.Store(0)
+		return
+	}
+	hasActive := upHealth.fails[id] > 0 || !upHealth.until[id].IsZero()
+	if hasActive && len(startedAt) > 0 && !startedAt[0].IsZero() && upHealth.failedAt != nil && upHealth.failedAt[id].After(startedAt[0]) {
+		return
+	}
 	delete(upHealth.fails, id)
 	delete(upHealth.until, id)
+	if upHealth.failedAt != nil {
+		delete(upHealth.failedAt, id)
+	}
+	if upHealth.cooledAt != nil {
+		delete(upHealth.cooledAt, id)
+	}
+	syncUpHealthCountLocked()
 }
 
 func healthAvailable(id int64) bool {
@@ -239,17 +315,20 @@ func pickUpstream(format clientFormat, model string, exclude map[int64]bool, nat
 	// configuration is copied, so callers cannot mutate the shared snapshot.
 	var candidates [32]int
 	best := candidates[:0]
-	total := 0
+	var probingBuf [16]int
+	probing := probingBuf[:0]
 	capacity := false
 	var limited *openCodeRateLimitError
 	bestPriority := int(^uint(0) >> 1)
 	bestTier := 99
+	probePriority := int(^uint(0) >> 1)
+	probeTier := 99
 	for index := range snapshot.upstreams {
 		u := &snapshot.upstreams[index]
 		if !u.Enabled || exclude[u.ID] || u.Weight <= 0 {
 			continue
 		}
-		if u.Priority > bestPriority {
+		if u.Priority > bestPriority && (len(best) > 0 || u.Priority > probePriority) {
 			continue
 		}
 		serves, explicit := u.servesModelExplicit(model)
@@ -303,20 +382,40 @@ func pickUpstream(format clientFormat, model string, exclude map[int64]bool, nat
 				}
 			}
 		}
+		if u.halfOpenBusy() {
+			if u.Priority < probePriority {
+				probePriority = u.Priority
+				probeTier = tier
+				probing = probing[:0]
+				probing = append(probing, index)
+			} else if u.Priority == probePriority {
+				if tier < probeTier {
+					probeTier = tier
+					probing = probing[:0]
+					probing = append(probing, index)
+				} else if tier == probeTier {
+					probing = append(probing, index)
+				}
+			}
+			continue
+		}
+		if u.Priority > bestPriority {
+			continue
+		}
 		if u.Priority < bestPriority {
 			bestPriority = u.Priority
 			bestTier = tier
 			best = best[:0]
-			total = 0
 		} else if tier < bestTier {
 			bestTier = tier
 			best = best[:0]
-			total = 0
 		} else if tier > bestTier {
 			continue
 		}
 		best = append(best, index)
-		total += u.Weight
+	}
+	if len(best) == 0 && len(probing) > 0 {
+		best = probing
 	}
 	if len(best) == 0 {
 		if capacity {
@@ -327,16 +426,7 @@ func pickUpstream(format clientFormat, model string, exclude map[int64]bool, nat
 		}
 		return nil, errors.New("no available upstream for model " + model)
 	}
-	r := rand.Intn(total)
-	for _, index := range best {
-		r -= snapshot.upstreams[index].Weight
-		if r < 0 {
-			selected := snapshot.upstreams[index]
-			return &selected, nil
-		}
-	}
-	selected := snapshot.upstreams[best[len(best)-1]]
-	return &selected, nil
+	return pickWeightedUpstream(snapshot, best), nil
 }
 
 // upstreamURL 拼接上游地址：base_url 以 /v1 或 /v1beta 结尾时自动去重。
