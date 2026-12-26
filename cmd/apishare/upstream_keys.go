@@ -252,19 +252,66 @@ func (up *Upstream) triedKey() string {
 }
 
 func keyAffinityGet(skey string, upstreamID int64) string {
+	if skey == "" || db == nil {
+		return ""
+	}
+	nowUnix := time.Now().Unix()
+	lookup := keyAffinityLookup{skey: skey, upstreamID: upstreamID}
+
+	affinityStoreCache.Lock()
+	defer affinityStoreCache.Unlock()
+	syncAffinityCacheLocked()
+
+	if entry, ok := affinityStoreCache.keys[lookup]; ok {
+		if entry.notFound || nowUnix >= entry.memExp {
+			return ""
+		}
+		return entry.credentialID
+	}
+
 	var id string
-	_ = db.QueryRow(`SELECT credential_id FROM upstream_key_affinity WHERE skey=? AND upstream_id=? AND expires_at>?`,
-		skey, upstreamID, time.Now().Unix()).Scan(&id)
+	var exp int64
+	err := db.QueryRow(`SELECT credential_id, expires_at FROM upstream_key_affinity WHERE skey=? AND upstream_id=? AND expires_at>?`,
+		skey, upstreamID, nowUnix).Scan(&id, &exp)
+	if len(affinityStoreCache.keys) >= maxCachedAffinityEntries {
+		clear(affinityStoreCache.keys)
+	}
+	if err != nil || id == "" {
+		affinityStoreCache.keys[lookup] = cachedKeyAffinity{notFound: true}
+		return ""
+	}
+	affinityStoreCache.keys[lookup] = cachedKeyAffinity{credentialID: id, memExp: exp, dbExp: exp}
 	return id
 }
 
 func keyAffinitySet(skey string, up *Upstream) {
-	if skey == "" || up.selectedKeyID == "" {
+	if skey == "" || up == nil || up.selectedKeyID == "" || db == nil {
 		return
 	}
-	_, _ = db.Exec(`INSERT INTO upstream_key_affinity(skey,upstream_id,credential_id,expires_at) VALUES(?,?,?,?)
+	ttl := affinityTTL()
+	now := time.Now()
+	nowUnix := now.Unix()
+	exp := now.Add(ttl).Unix()
+	slideStep := affinitySlideThreshold(ttl)
+	lookup := keyAffinityLookup{skey: skey, upstreamID: up.ID}
+
+	affinityStoreCache.Lock()
+	defer affinityStoreCache.Unlock()
+	syncAffinityCacheLocked()
+
+	if entry, ok := affinityStoreCache.keys[lookup]; ok && !entry.notFound && entry.credentialID == up.selectedKeyID && entry.dbExp > nowUnix && exp-entry.dbExp < slideStep {
+		entry.memExp = exp
+		affinityStoreCache.keys[lookup] = entry
+		return
+	}
+	if err := execAffinityDBLocked(`INSERT INTO upstream_key_affinity(skey,upstream_id,credential_id,expires_at) VALUES(?,?,?,?)
 		ON CONFLICT(skey,upstream_id) DO UPDATE SET credential_id=excluded.credential_id,expires_at=excluded.expires_at`,
-		skey, up.ID, up.selectedKeyID, time.Now().Add(affinityTTL()).Unix())
+		skey, up.ID, up.selectedKeyID, exp); err == nil {
+		if len(affinityStoreCache.keys) >= maxCachedAffinityEntries {
+			clear(affinityStoreCache.keys)
+		}
+		affinityStoreCache.keys[lookup] = cachedKeyAffinity{credentialID: up.selectedKeyID, memExp: exp, dbExp: exp}
+	}
 }
 
 func (up *Upstream) selectAPIKey(skey, model string, tried map[string]bool) *Upstream {

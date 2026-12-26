@@ -30,26 +30,93 @@ func affinityTTL() time.Duration {
 }
 
 func affinityGet(skey string) (int64, bool) {
+	if skey == "" || db == nil {
+		return 0, false
+	}
+	ttl := affinityTTL()
+	now := time.Now()
+	nowUnix := now.Unix()
+	newExp := now.Add(ttl).Unix()
+	slideStep := affinitySlideThreshold(ttl)
+
+	affinityStoreCache.Lock()
+	defer affinityStoreCache.Unlock()
+	syncAffinityCacheLocked()
+
+	if entry, ok := affinityStoreCache.sessions[skey]; ok {
+		if entry.notFound {
+			return 0, false
+		}
+		if nowUnix >= entry.memExp {
+			_ = execAffinityDBLocked(`DELETE FROM session_affinity WHERE skey=?`, skey)
+			affinityStoreCache.sessions[skey] = cachedSessionAffinity{notFound: true}
+			return 0, false
+		}
+		entry.memExp = newExp
+		if newExp-entry.dbExp >= slideStep {
+			if execAffinityDBLocked(`UPDATE session_affinity SET expires_at=? WHERE skey=?`, newExp, skey) == nil {
+				entry.dbExp = newExp
+			}
+		}
+		affinityStoreCache.sessions[skey] = entry
+		return entry.upstreamID, true
+	}
+
 	var upID int64
 	var exp int64
 	err := db.QueryRow(`SELECT upstream_id, expires_at FROM session_affinity WHERE skey=?`, skey).Scan(&upID, &exp)
 	if err != nil {
+		if len(affinityStoreCache.sessions) >= maxCachedAffinityEntries {
+			clear(affinityStoreCache.sessions)
+		}
+		affinityStoreCache.sessions[skey] = cachedSessionAffinity{notFound: true}
 		return 0, false
 	}
-	if time.Now().Unix() >= exp {
-		db.Exec(`DELETE FROM session_affinity WHERE skey=?`, skey)
+	if nowUnix >= exp {
+		_ = execAffinityDBLocked(`DELETE FROM session_affinity WHERE skey=?`, skey)
+		affinityStoreCache.sessions[skey] = cachedSessionAffinity{notFound: true}
 		return 0, false
 	}
-	newExp := time.Now().Add(affinityTTL()).Unix()
-	db.Exec(`UPDATE session_affinity SET expires_at=? WHERE skey=?`, newExp, skey)
+	dbExp := exp
+	if newExp-exp >= slideStep {
+		if execAffinityDBLocked(`UPDATE session_affinity SET expires_at=? WHERE skey=?`, newExp, skey) == nil {
+			dbExp = newExp
+		}
+	}
+	if len(affinityStoreCache.sessions) >= maxCachedAffinityEntries {
+		clear(affinityStoreCache.sessions)
+	}
+	affinityStoreCache.sessions[skey] = cachedSessionAffinity{upstreamID: upID, memExp: newExp, dbExp: dbExp}
 	return upID, true
 }
 
 func affinitySet(skey string, upID int64) {
-	exp := time.Now().Add(affinityTTL()).Unix()
-	db.Exec(`INSERT INTO session_affinity(skey,upstream_id,expires_at) VALUES(?,?,?)
+	if skey == "" || db == nil {
+		return
+	}
+	ttl := affinityTTL()
+	now := time.Now()
+	nowUnix := now.Unix()
+	exp := now.Add(ttl).Unix()
+	slideStep := affinitySlideThreshold(ttl)
+
+	affinityStoreCache.Lock()
+	defer affinityStoreCache.Unlock()
+	syncAffinityCacheLocked()
+
+	if entry, ok := affinityStoreCache.sessions[skey]; ok && !entry.notFound && entry.upstreamID == upID && entry.dbExp > nowUnix && exp-entry.dbExp < slideStep {
+		entry.memExp = exp
+		affinityStoreCache.sessions[skey] = entry
+		return
+	}
+	if err := execAffinityDBLocked(`INSERT INTO session_affinity(skey,upstream_id,expires_at) VALUES(?,?,?)
 		ON CONFLICT(skey) DO UPDATE SET upstream_id=excluded.upstream_id, expires_at=excluded.expires_at`,
-		skey, upID, exp)
+		skey, upID, exp); err == nil {
+		if len(affinityStoreCache.sessions) >= maxCachedAffinityEntries {
+			clear(affinityStoreCache.sessions)
+		}
+		affinityStoreCache.sessions[skey] = cachedSessionAffinity{upstreamID: upID, memExp: exp, dbExp: exp}
+	}
 }
 
 func affinityCleanupLoop() {

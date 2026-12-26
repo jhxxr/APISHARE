@@ -78,12 +78,12 @@ func normalizeProxyEndpoint(p *OutboundProxy) error {
 }
 
 func dbGetOutboundProxy(id int64) (*OutboundProxy, error) {
-	p := &OutboundProxy{}
-	var enabled int
-	err := db.QueryRow(`SELECT id,name,url,username,password,enabled,created_at FROM outbound_proxies WHERE id=?`, id).
-		Scan(&p.ID, &p.Name, &p.URL, &p.Username, &p.Password, &enabled, &p.CreatedAt)
-	p.Enabled = enabled == 1
-	return p, err
+	rec, err := getCachedProxyRecord(id)
+	if err != nil {
+		return nil, err
+	}
+	copy := rec.raw
+	return &copy, nil
 }
 
 func validateUpstreamProxy(id int64) error {
@@ -166,11 +166,17 @@ func clientForUpstream(base *http.Client, proxyID int64) (*http.Client, error) {
 	if proxyID < 0 {
 		return nil, errors.New("请选择有效的代理")
 	}
-	p, err := dbGetOutboundProxy(proxyID)
+	rec, err := getCachedProxyRecord(proxyID)
 	if err != nil {
 		return nil, errors.New("所选代理不存在或无法读取")
 	}
-	return clientForProxyConfig(base, p)
+	if !rec.raw.Enabled {
+		return nil, errors.New("所选代理已停用")
+	}
+	if rec.normErr != nil {
+		return nil, rec.normErr
+	}
+	return clientForNormalizedProxy(base, &rec.normalized, rec.fingerprint), nil
 }
 
 func (u *Upstream) httpClient(base *http.Client) (*http.Client, error) {
@@ -193,7 +199,10 @@ func clientForProxyConfig(base *http.Client, p *OutboundProxy) (*http.Client, er
 	if err := normalizeProxyEndpoint(p); err != nil {
 		return nil, err
 	}
-	fingerprint := proxyFingerprint(p)
+	return clientForNormalizedProxy(base, p, proxyFingerprint(p)), nil
+}
+
+func clientForNormalizedProxy(base *http.Client, p *OutboundProxy, fingerprint [32]byte) *http.Client {
 	proxyTransports.Lock()
 	defer proxyTransports.Unlock()
 	entry, exists := proxyTransports.m[p.ID]
@@ -215,7 +224,7 @@ func clientForProxyConfig(base *http.Client, p *OutboundProxy) (*http.Client, er
 	}
 	client := *base
 	client.Transport = entry.transport
-	return &client, nil
+	return &client
 }
 
 // clientForOpenCodeFree returns the client used for free OpenCode traffic on
@@ -227,21 +236,24 @@ func clientForOpenCodeFree(base *http.Client, proxyID int64) (*http.Client, erro
 		return nil, errors.New("请选择有效的代理")
 	}
 	var proxy *OutboundProxy
+	var fingerprint [32]byte
 	if proxyID != 0 {
-		p, err := dbGetOutboundProxy(proxyID)
+		rec, err := getCachedProxyRecord(proxyID)
 		if err != nil {
 			return nil, errors.New("所选代理不存在或无法读取")
 		}
-		config := *p
-		proxy = &config
-		if !proxy.Enabled {
+		if !rec.raw.Enabled {
 			return nil, errors.New("所选代理已停用")
 		}
-		if err := normalizeProxyEndpoint(proxy); err != nil {
-			return nil, err
+		if rec.normErr != nil {
+			return nil, rec.normErr
 		}
+		config := rec.normalized
+		proxy = &config
+		fingerprint = rec.fingerprint
+	} else {
+		fingerprint = proxyFingerprint(nil)
 	}
-	fingerprint := proxyFingerprint(proxy)
 	policy := bunTLSPolicy(base)
 	bunTransports.Lock()
 	defer bunTransports.Unlock()

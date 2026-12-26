@@ -474,6 +474,7 @@ type XAuthKeyUser struct {
 }
 
 type ApiKey struct {
+	compiled      *apiKeyCompiled
 	ID            int64                 `json:"id"`
 	Name          string                `json:"name"`
 	Key           string                `json:"key"`
@@ -666,53 +667,15 @@ func dbLoadXAuthUser(tx *sql.Tx, ak *ApiKey) error {
 }
 
 func dbGetKeyByKey(key string) (*ApiKey, error) {
-	tx, err := db.Begin()
+	ak, err := cachedKeyBySecret(key)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
-	row := tx.QueryRow(`SELECT id,name,key,quota_usd,used_usd,qps,concurrency,rpm,tpm,enabled,note,created_at,show_on_home,models,shared_used_usd
-		FROM api_keys WHERE key=?`, key)
-	ak := &ApiKey{}
-	var enabled, home int
-	if err := row.Scan(&ak.ID, &ak.Name, &ak.Key, &ak.QuotaUSD, &ak.UsedUSD, &ak.QPS,
-		&ak.Concurrency, &ak.RPM, &ak.TPM, &enabled, &ak.Note, &ak.CreatedAt, &home, &ak.Models, &ak.SharedUsedUSD); err != nil {
-		return nil, err
-	}
-	ak.Enabled = enabled == 1
-	ak.ShowOnHome = home == 1
-	if err := dbLoadModelQuotas(tx, ak); err != nil {
-		return nil, err
-	}
-	if err := dbLoadXAuthUser(tx, ak); err != nil {
-		return nil, err
-	}
-	return ak, tx.Commit()
+	return cloneApiKey(ak), nil
 }
 
 func dbGetKeyByID(id int64) (*ApiKey, error) {
-	tx, err := db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	row := tx.QueryRow(`SELECT id,name,key,quota_usd,used_usd,qps,concurrency,rpm,tpm,enabled,note,created_at,show_on_home,models,shared_used_usd
-		FROM api_keys WHERE id=?`, id)
-	ak := &ApiKey{}
-	var enabled, home int
-	if err := row.Scan(&ak.ID, &ak.Name, &ak.Key, &ak.QuotaUSD, &ak.UsedUSD, &ak.QPS,
-		&ak.Concurrency, &ak.RPM, &ak.TPM, &enabled, &ak.Note, &ak.CreatedAt, &home, &ak.Models, &ak.SharedUsedUSD); err != nil {
-		return nil, err
-	}
-	ak.Enabled = enabled == 1
-	ak.ShowOnHome = home == 1
-	if err := dbLoadModelQuotas(tx, ak); err != nil {
-		return nil, err
-	}
-	if err := dbLoadXAuthUser(tx, ak); err != nil {
-		return nil, err
-	}
-	return ak, tx.Commit()
+	return cachedKeyByID(id)
 }
 
 func dbListKeys() ([]ApiKey, error) {

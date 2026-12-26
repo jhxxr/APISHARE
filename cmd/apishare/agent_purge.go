@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,7 +113,46 @@ func boundAgentPurgeBody(body []byte, format clientFormat, model string, task *r
 	return encoded, nil
 }
 
+var agentPurgeRuntimeCache = struct {
+	sync.RWMutex
+	database     *sql.DB
+	settingsGen  uint64
+	userGen      uint64
+	policyLoaded bool
+	policy       agentPurgePolicy
+	users        map[string]userAgentPurgeConfig
+}{}
+
 func loadAgentPurgePolicy() agentPurgePolicy {
+	if db != nil {
+		sGen := settingsCacheGen.Load()
+		agentPurgeRuntimeCache.RLock()
+		if agentPurgeRuntimeCache.database == db && agentPurgeRuntimeCache.settingsGen == sGen && agentPurgeRuntimeCache.policyLoaded {
+			p := agentPurgeRuntimeCache.policy
+			agentPurgeRuntimeCache.RUnlock()
+			return p
+		}
+		agentPurgeRuntimeCache.RUnlock()
+
+		policy := loadAgentPurgePolicyUncached()
+		agentPurgeRuntimeCache.Lock()
+		nowSGen := settingsCacheGen.Load()
+		if agentPurgeRuntimeCache.database != db || agentPurgeRuntimeCache.settingsGen != nowSGen {
+			agentPurgeRuntimeCache.database = db
+			agentPurgeRuntimeCache.settingsGen = nowSGen
+			agentPurgeRuntimeCache.policyLoaded = false
+		}
+		if nowSGen == sGen {
+			agentPurgeRuntimeCache.policy = policy
+			agentPurgeRuntimeCache.policyLoaded = true
+		}
+		agentPurgeRuntimeCache.Unlock()
+		return policy
+	}
+	return loadAgentPurgePolicyUncached()
+}
+
+func loadAgentPurgePolicyUncached() agentPurgePolicy {
 	policy := agentPurgePolicy{Pairs: []agentPurgePair{}}
 	raw, err := settingsGet(agentPurgePolicySetting)
 	if err != nil || strings.TrimSpace(raw) == "" {
@@ -127,20 +167,46 @@ func loadAgentPurgePolicy() agentPurgePolicy {
 
 func loadUserAgentPurgeConfig(sub string) userAgentPurgeConfig {
 	cfg := userAgentPurgeConfig{PersonaID: agentpurge.PersonaID, Pairs: []agentPurgePair{}, Clients: []string{}}
-	if strings.TrimSpace(sub) == "" {
+	sub = strings.TrimSpace(sub)
+	if sub == "" || db == nil {
 		return cfg
 	}
+	uGen := userConfigsCacheGen.Load()
+	agentPurgeRuntimeCache.RLock()
+	if agentPurgeRuntimeCache.database == db && agentPurgeRuntimeCache.userGen == uGen && agentPurgeRuntimeCache.users != nil {
+		if cached, ok := agentPurgeRuntimeCache.users[sub]; ok {
+			agentPurgeRuntimeCache.RUnlock()
+			return cached
+		}
+	}
+	agentPurgeRuntimeCache.RUnlock()
+
 	var raw string
-	err := db.QueryRow(`SELECT config_json FROM user_agent_purge_configs WHERE sub=?`, sub).Scan(&raw)
-	if err != nil {
-		return cfg
+	err := roDB().QueryRow(`SELECT config_json FROM user_agent_purge_configs WHERE sub=?`, sub).Scan(&raw)
+	if err == nil {
+		if json.Unmarshal([]byte(raw), &cfg) != nil {
+			cfg = userAgentPurgeConfig{PersonaID: agentpurge.PersonaID, Pairs: []agentPurgePair{}, Clients: []string{}}
+		} else {
+			cfg.Pairs = normalizeAgentPurgePairs(cfg.Pairs)
+			cfg.Mode = normalizeAgentPurgeMode(cfg.Mode)
+			cfg.PersonaID = agentpurge.NormalizePersonaID(cfg.PersonaID)
+		}
 	}
-	if json.Unmarshal([]byte(raw), &cfg) != nil {
-		return userAgentPurgeConfig{PersonaID: agentpurge.PersonaID, Pairs: []agentPurgePair{}, Clients: []string{}}
+
+	agentPurgeRuntimeCache.Lock()
+	nowUGen := userConfigsCacheGen.Load()
+	if agentPurgeRuntimeCache.database != db || agentPurgeRuntimeCache.userGen != nowUGen || agentPurgeRuntimeCache.users == nil {
+		agentPurgeRuntimeCache.database = db
+		agentPurgeRuntimeCache.userGen = nowUGen
+		agentPurgeRuntimeCache.users = make(map[string]userAgentPurgeConfig, 32)
 	}
-	cfg.Pairs = normalizeAgentPurgePairs(cfg.Pairs)
-	cfg.Mode = normalizeAgentPurgeMode(cfg.Mode)
-	cfg.PersonaID = agentpurge.NormalizePersonaID(cfg.PersonaID)
+	if nowUGen == uGen {
+		if len(agentPurgeRuntimeCache.users) >= 8192 {
+			clear(agentPurgeRuntimeCache.users)
+		}
+		agentPurgeRuntimeCache.users[sub] = cfg
+	}
+	agentPurgeRuntimeCache.Unlock()
 	return cfg
 }
 

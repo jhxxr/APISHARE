@@ -23,6 +23,10 @@ func normalizeKeyModels(raw string) string {
 }
 
 func (ak ApiKey) allowsModel(model string) bool {
+	if ak.compiled != nil && ak.compiled.modelsRaw == ak.Models {
+		_, ok := ak.compiled.allowed[model]
+		return ok
+	}
 	// Unbound keys cannot call any model, including keys created before migration.
 	for _, id := range keyModelIDs(ak.Models) {
 		if id == model {
@@ -33,6 +37,15 @@ func (ak ApiKey) allowsModel(model string) bool {
 }
 
 func (ak ApiKey) filterModels(models []catalogModel) []catalogModel {
+	if ak.compiled != nil && ak.compiled.modelsRaw == ak.Models {
+		filtered := make([]catalogModel, 0, len(models))
+		for _, model := range models {
+			if _, ok := ak.compiled.allowed[model.ID]; ok {
+				filtered = append(filtered, model)
+			}
+		}
+		return filtered
+	}
 	allowed := make(map[string]bool)
 	for _, id := range keyModelIDs(ak.Models) {
 		allowed[id] = true
