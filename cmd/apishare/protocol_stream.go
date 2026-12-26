@@ -8,8 +8,10 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 )
@@ -583,6 +585,8 @@ type protocolStream struct {
 	sequence           int
 	createdAt          int64
 	blocks             []responseBlock
+	itemIDs            []string
+	frameBuf           []byte
 	textBuffers        []*strings.Builder
 	argumentBuffers    []*strings.Builder
 	indexes            map[string]int
@@ -628,6 +632,66 @@ func (w *protocolStream) openAnthropicBlock(c *gin.Context, i int) {
 	}
 	w.emit(c, map[string]any{"type": "content_block_start", "index": index, "content_block": block})
 }
+func appendJSONString(dst []byte, s string) []byte {
+	startLen := len(dst)
+	dst = append(dst, '"')
+	nonASCII := false
+	spanStart := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			if c == 0xe2 {
+				encoded, _ := json.Marshal(s)
+				return append(dst[:startLen], encoded...)
+			}
+			nonASCII = true
+			continue
+		}
+		if c >= 0x20 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
+			continue
+		}
+		dst = append(dst, s[spanStart:i]...)
+		switch c {
+		case '"':
+			dst = append(dst, '\\', '"')
+		case '\\':
+			dst = append(dst, '\\', '\\')
+		case '\n':
+			dst = append(dst, '\\', 'n')
+		case '\r':
+			dst = append(dst, '\\', 'r')
+		case '\t':
+			dst = append(dst, '\\', 't')
+		default:
+			encoded, _ := json.Marshal(s)
+			return append(dst[:startLen], encoded...)
+		}
+		spanStart = i + 1
+	}
+	if nonASCII && !utf8.ValidString(s) {
+		encoded, _ := json.Marshal(s)
+		return append(dst[:startLen], encoded...)
+	}
+	dst = append(dst, s[spanStart:]...)
+	dst = append(dst, '"')
+	return dst
+}
+
+func (w *protocolStream) writeBufferedFrame(c *gin.Context, observeEvent map[string]any) {
+	_, w.err = c.Writer.Write(w.frameBuf)
+	if w.err != nil {
+		w.err = fmt.Errorf("%w: %w", errDownstreamWrite, w.err)
+		return
+	}
+	w.flush(c)
+	if state := messagesState(c); state != nil {
+		if observeEvent != nil {
+			state.observe(observeEvent)
+		}
+		state.lastWrite = time.Now()
+	}
+}
+
 func (w *protocolStream) emit(c *gin.Context, v map[string]any) {
 	if w.err != nil {
 		return
@@ -645,22 +709,17 @@ func (w *protocolStream) emit(c *gin.Context, v map[string]any) {
 		w.err = err
 		return
 	}
-	frame := ""
+	buf := w.frameBuf[:0]
 	if typ != "" && (w.format == FormatAnthropic || w.format == FormatOpenAIResponse) {
-		frame = "event: " + typ + "\n"
+		buf = append(buf, "event: "...)
+		buf = append(buf, typ...)
+		buf = append(buf, '\n')
 	}
-	frame += "data: " + string(b) + "\n\n"
-	_, w.err = c.Writer.WriteString(frame)
-	if w.err != nil {
-		w.err = fmt.Errorf("%w: %w", errDownstreamWrite, w.err)
-	}
-	if w.err == nil {
-		w.flush(c)
-		if state := messagesState(c); state != nil {
-			state.observe(v)
-			state.lastWrite = time.Now()
-		}
-	}
+	buf = append(buf, "data: "...)
+	buf = append(buf, b...)
+	buf = append(buf, '\n', '\n')
+	w.frameBuf = buf
+	w.writeBufferedFrame(c, v)
 }
 
 func (w *protocolStream) flush(c *gin.Context) {
@@ -718,6 +777,9 @@ func (w *protocolStream) item(i int, empty bool) map[string]any {
 	return item
 }
 func (w *protocolStream) itemID(i int) string {
+	if i >= 0 && i < len(w.itemIDs) {
+		return w.itemIDs[i]
+	}
 	return responseItemID(w.id, i, w.blocks[i])
 }
 
@@ -757,6 +819,9 @@ func (w *protocolStream) pushAnthropic(c *gin.Context, index int, text string) e
 }
 
 func (w *protocolStream) emitAnthropicDelta(c *gin.Context, index int, text string) {
+	if w.err != nil {
+		return
+	}
 	typ, field := "text_delta", "text"
 	switch w.blocks[index].Kind {
 	case "thinking":
@@ -764,7 +829,107 @@ func (w *protocolStream) emitAnthropicDelta(c *gin.Context, index int, text stri
 	case "tool":
 		typ, field = "input_json_delta", "partial_json"
 	}
-	w.emit(c, map[string]any{"type": "content_block_delta", "index": w.anthropicIndexes[index], "delta": map[string]any{"type": typ, field: text}})
+	buf := w.frameBuf[:0]
+	buf = append(buf, "event: content_block_delta\ndata: {\"delta\":{\""...)
+	buf = append(buf, field...)
+	buf = append(buf, "\":"...)
+	buf = appendJSONString(buf, text)
+	buf = append(buf, ",\"type\":\""...)
+	buf = append(buf, typ...)
+	buf = append(buf, "\"},\"index\":"...)
+	buf = strconv.AppendInt(buf, int64(w.anthropicIndexes[index]), 10)
+	buf = append(buf, ",\"type\":\"content_block_delta\"}\n\n"...)
+	w.frameBuf = buf
+	w.writeBufferedFrame(c, nil)
+}
+
+func (w *protocolStream) emitResponsesDelta(c *gin.Context, kind, itemID string, outputIdx int, text string) {
+	if w.err != nil {
+		return
+	}
+	seq := w.sequence
+	w.sequence++
+	buf := w.frameBuf[:0]
+	switch kind {
+	case "tool":
+		buf = append(buf, "event: response.function_call_arguments.delta\ndata: {\"delta\":"...)
+		buf = appendJSONString(buf, text)
+		buf = append(buf, ",\"item_id\":"...)
+		buf = appendJSONString(buf, itemID)
+		buf = append(buf, ",\"output_index\":"...)
+		buf = strconv.AppendInt(buf, int64(outputIdx), 10)
+		buf = append(buf, ",\"sequence_number\":"...)
+		buf = strconv.AppendInt(buf, int64(seq), 10)
+		buf = append(buf, ",\"type\":\"response.function_call_arguments.delta\"}\n\n"...)
+	case "thinking":
+		buf = append(buf, "event: response.reasoning_summary_text.delta\ndata: {\"delta\":"...)
+		buf = appendJSONString(buf, text)
+		buf = append(buf, ",\"item_id\":"...)
+		buf = appendJSONString(buf, itemID)
+		buf = append(buf, ",\"output_index\":"...)
+		buf = strconv.AppendInt(buf, int64(outputIdx), 10)
+		buf = append(buf, ",\"sequence_number\":"...)
+		buf = strconv.AppendInt(buf, int64(seq), 10)
+		buf = append(buf, ",\"summary_index\":0,\"type\":\"response.reasoning_summary_text.delta\"}\n\n"...)
+	default:
+		buf = append(buf, "event: response.output_text.delta\ndata: {\"content_index\":0,\"delta\":"...)
+		buf = appendJSONString(buf, text)
+		buf = append(buf, ",\"item_id\":"...)
+		buf = appendJSONString(buf, itemID)
+		buf = append(buf, ",\"output_index\":"...)
+		buf = strconv.AppendInt(buf, int64(outputIdx), 10)
+		buf = append(buf, ",\"sequence_number\":"...)
+		buf = strconv.AppendInt(buf, int64(seq), 10)
+		buf = append(buf, ",\"type\":\"response.output_text.delta\"}\n\n"...)
+	}
+	w.frameBuf = buf
+	w.writeBufferedFrame(c, nil)
+}
+
+func (w *protocolStream) emitChatDelta(c *gin.Context, kind string, toolIdx int, text string) {
+	if w.err != nil {
+		return
+	}
+	buf := w.frameBuf[:0]
+	buf = append(buf, "data: {\"choices\":[{\"delta\":{"...)
+	switch kind {
+	case "thinking":
+		buf = append(buf, "\"reasoning_content\":"...)
+		buf = appendJSONString(buf, text)
+	case "tool":
+		buf = append(buf, "\"tool_calls\":[{\"function\":{\"arguments\":"...)
+		buf = appendJSONString(buf, text)
+		buf = append(buf, "},\"index\":"...)
+		buf = strconv.AppendInt(buf, int64(toolIdx), 10)
+		buf = append(buf, "}]"...)
+	default:
+		buf = append(buf, "\"content\":"...)
+		buf = appendJSONString(buf, text)
+	}
+	buf = append(buf, "},\"finish_reason\":null,\"index\":0}],\"created\":"...)
+	buf = strconv.AppendInt(buf, w.createdAt, 10)
+	buf = append(buf, ",\"id\":"...)
+	buf = appendJSONString(buf, w.id)
+	buf = append(buf, ",\"model\":"...)
+	buf = appendJSONString(buf, w.model)
+	buf = append(buf, ",\"object\":\"chat.completion.chunk\"}\n\n"...)
+	w.frameBuf = buf
+	w.writeBufferedFrame(c, nil)
+}
+
+func (w *protocolStream) emitGeminiDelta(c *gin.Context, thought bool, text string) {
+	if w.err != nil {
+		return
+	}
+	buf := w.frameBuf[:0]
+	buf = append(buf, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":"...)
+	buf = appendJSONString(buf, text)
+	if thought {
+		buf = append(buf, ",\"thought\":true"...)
+	}
+	buf = append(buf, "}],\"role\":\"model\"},\"index\":0}]}\n\n"...)
+	w.frameBuf = buf
+	w.writeBufferedFrame(c, nil)
 }
 
 func (w *protocolStream) push(c *gin.Context, delta streamDelta, u upstreamUsage) error {
@@ -796,6 +961,7 @@ func (w *protocolStream) push(c *gin.Context, delta streamDelta, u upstreamUsage
 		}
 		w.indexes[delta.Key] = i
 		w.blocks = append(w.blocks, b)
+		w.itemIDs = append(w.itemIDs, responseItemID(w.id, i, b))
 		// Builders are pointers so growing these slices never copies a used builder.
 		var textBuffer, argumentBuffer *strings.Builder
 		if w.format == FormatOpenAIResponse {
@@ -848,39 +1014,14 @@ func (w *protocolStream) push(c *gin.Context, delta streamDelta, u upstreamUsage
 		if b.Kind == "tool" && (b.ToolType == "custom" || b.ToolType == "tool_search") {
 			return w.err
 		}
-		typ := "response.output_text.delta"
-		if b.Kind == "tool" {
-			typ = "response.function_call_arguments.delta"
-		}
-		if b.Kind == "thinking" {
-			typ = "response.reasoning_summary_text.delta"
-		}
-		event := map[string]any{"type": typ, "item_id": w.itemID(i), "output_index": i, "delta": text}
-		if b.Kind == "text" {
-			event["content_index"] = 0
-		}
-		if b.Kind == "thinking" {
-			event["summary_index"] = 0
-		}
-		w.emit(c, event)
+		w.emitResponsesDelta(c, b.Kind, w.itemID(i), i, text)
 	case FormatGemini:
 		// Gemini functionCall carries a complete JSON object, so only tool arguments are buffered.
 		if b.Kind != "tool" {
-			p := map[string]any{"text": text}
-			if b.Kind == "thinking" {
-				p["thought"] = true
-			}
-			w.emit(c, map[string]any{"candidates": []any{map[string]any{"content": map[string]any{"role": "model", "parts": []any{p}}, "index": 0}}})
+			w.emitGeminiDelta(c, b.Kind == "thinking", text)
 		}
 	case FormatOpenAIChat:
-		d := map[string]any{"content": text}
-		if b.Kind == "thinking" {
-			d = map[string]any{"reasoning_content": text}
-		}
-		if b.Kind == "tool" {
-			d = map[string]any{"tool_calls": []any{map[string]any{"index": w.toolIndexes[i], "function": map[string]any{"arguments": text}}}}
-		}
-		w.chunk(c, d, nil)
+		w.emitChatDelta(c, b.Kind, w.toolIndexes[i], text)
 	}
 	return w.err
 }

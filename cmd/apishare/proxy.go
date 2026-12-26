@@ -1345,6 +1345,9 @@ func intFromAny(v any) int {
 // ---------- 请求体小工具 ----------
 
 func hasIncludeUsage(body []byte) bool {
+	if !bytes.Contains(body, []byte("include_usage")) {
+		return false
+	}
 	var m struct {
 		StreamOptions *struct {
 			IncludeUsage bool `json:"include_usage"`
@@ -1354,8 +1357,23 @@ func hasIncludeUsage(body []byte) bool {
 	return m.StreamOptions != nil && m.StreamOptions.IncludeUsage
 }
 
-// injectStreamUsage 以 map 往返的方式注入 stream_options.include_usage。
+// injectStreamUsage 优先在无 stream_options 时直接原位拼接 JSON 尾部（零反序列化、完整保留原键序与大整数精度），
+// 仅在检测到正文中含有 "stream_options" 字面量时回退到顶层 RawMessage 检查。
 func injectStreamUsage(body []byte) []byte {
+	if !bytes.Contains(body, []byte(`"stream_options"`)) {
+		trimmed := bytes.TrimSpace(body)
+		if len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' {
+			inner := bytes.TrimSpace(trimmed[1 : len(trimmed)-1])
+			const suffix = `"stream_options":{"include_usage":true}}`
+			out := make([]byte, 0, len(trimmed)+len(suffix)+1)
+			out = append(out, trimmed[:len(trimmed)-1]...)
+			if len(inner) > 0 {
+				out = append(out, ',')
+			}
+			out = append(out, suffix...)
+			return out
+		}
+	}
 	var m map[string]json.RawMessage
 	if json.Unmarshal(body, &m) != nil {
 		return body

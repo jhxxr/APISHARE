@@ -10,23 +10,56 @@ import (
 	"strings"
 )
 
+type headerVarKind uint8
+
+const (
+	headerVarNone headerVarKind = iota
+	headerVarAPIKey
+	headerVarClientAgent
+	headerVarClientHeader
+)
+
+type headerSegment struct {
+	text string
+	kind headerVarKind
+	arg  string
+}
+
 type headerRule struct {
-	name    string
-	pattern *regexp.Regexp
-	value   string
-	copy    bool
-	literal bool
+	name          string
+	canonicalName string
+	pattern       *regexp.Regexp
+	value         string
+	segments      []headerSegment
+	copy          bool
+	literal       bool
 }
 
 var headerVariable = regexp.MustCompile(`\{(api_key|codex_user_agent|claude_code_user_agent|opencode_user_agent|client_header:([^{}]+))\}`)
+
+var headerTokenCharTable = func() [256]bool {
+	var t [256]bool
+	for c := 'a'; c <= 'z'; c++ {
+		t[c] = true
+	}
+	for c := 'A'; c <= 'Z'; c++ {
+		t[c] = true
+	}
+	for c := '0'; c <= '9'; c++ {
+		t[c] = true
+	}
+	for i := 0; i < len("!#$%&'*+-.^_`|~"); i++ {
+		t["!#$%&'*+-.^_`|~"[i]] = true
+	}
+	return t
+}()
 
 func validHeaderName(name string) bool {
 	if name == "" {
 		return false
 	}
 	for i := 0; i < len(name); i++ {
-		c := name[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c))) {
+		if !headerTokenCharTable[name[i]] {
 			return false
 		}
 	}
@@ -98,6 +131,7 @@ func parseHeaderOverrides(raw string) ([]headerRule, error) {
 			if transportHeader(name) {
 				return nil, fmt.Errorf("请求头 %q 由 HTTP 连接自动管理，不能覆盖", name)
 			}
+			rule.canonicalName = http.CanonicalHeaderKey(name)
 		}
 		var value any
 		if decoder.Decode(&value) != nil {
@@ -113,10 +147,33 @@ func parseHeaderOverrides(raw string) ([]headerRule, error) {
 			if !validHeaderValue(value) {
 				return nil, fmt.Errorf("请求头 %q 的值不能包含换行或控制字符", name)
 			}
-			for _, match := range headerVariable.FindAllStringSubmatch(value, -1) {
-				if match[2] != "" && !validHeaderName(match[2]) {
-					return nil, fmt.Errorf("请求头 %q 引用的客户端请求头名称无效", name)
+			indices := headerVariable.FindAllStringSubmatchIndex(value, -1)
+			if len(indices) > 0 {
+				segments := make([]headerSegment, 0, len(indices)*2+1)
+				cursor := 0
+				for _, idx := range indices {
+					if idx[0] > cursor {
+						segments = append(segments, headerSegment{text: value[cursor:idx[0]]})
+					}
+					expr := value[idx[2]:idx[3]]
+					switch {
+					case expr == "api_key":
+						segments = append(segments, headerSegment{kind: headerVarAPIKey})
+					case expr == "codex_user_agent" || expr == "claude_code_user_agent" || expr == "opencode_user_agent":
+						segments = append(segments, headerSegment{kind: headerVarClientAgent, arg: strings.TrimSuffix(expr, "_user_agent")})
+					case idx[4] >= 0 && idx[5] >= 0:
+						hdr := value[idx[4]:idx[5]]
+						if !validHeaderName(hdr) {
+							return nil, fmt.Errorf("请求头 %q 引用的客户端请求头名称无效", name)
+						}
+						segments = append(segments, headerSegment{kind: headerVarClientHeader, arg: http.CanonicalHeaderKey(hdr)})
+					}
+					cursor = idx[1]
 				}
+				if cursor < len(value) {
+					segments = append(segments, headerSegment{text: value[cursor:]})
+				}
+				rule.segments = segments
 			}
 			rule.literal, rule.value = true, value
 		default:
@@ -161,98 +218,129 @@ func applyHeaderOverrides(req *http.Request, raw, apiKey string, incoming http.H
 }
 
 func applyHeaderRules(req *http.Request, rules []headerRule, apiKey string, incoming http.Header) error {
-	var broadNames map[string]struct{}
-	connectionHeaders := map[string]bool{}
-	for _, value := range incoming.Values("Connection") {
-		for _, name := range strings.Split(value, ",") {
-			connectionHeaders[strings.ToLower(strings.TrimSpace(name))] = true
+	if len(rules) == 0 {
+		return nil
+	}
+	var connectionHeaders map[string]bool
+	if connVals := incoming["Connection"]; len(connVals) > 0 {
+		connectionHeaders = make(map[string]bool, len(connVals))
+		for _, value := range connVals {
+			for _, name := range strings.Split(value, ",") {
+				if trimmed := strings.TrimSpace(name); trimmed != "" {
+					connectionHeaders[strings.ToLower(trimmed)] = true
+				}
+			}
 		}
 	}
-	copyHeader := func(name string, values []string) error {
-		if transportHeader(name) || connectionHeaders[strings.ToLower(name)] {
+	isConnHeader := func(name string) bool {
+		return connectionHeaders != nil && connectionHeaders[strings.ToLower(name)]
+	}
+	copyHeader := func(canonicalName, rawName string, values []string) error {
+		if len(values) == 0 || transportHeader(rawName) || isConnHeader(rawName) {
 			return nil
 		}
-		if !validHeaderName(name) {
+		if !validHeaderName(rawName) {
 			return fmt.Errorf("客户端请求头名称无效")
 		}
 		for _, value := range values {
 			if !validHeaderValue(value) {
-				return fmt.Errorf("客户端请求头 %q 含非法字符", name)
+				return fmt.Errorf("客户端请求头 %q 含非法字符", rawName)
 			}
 		}
-		if len(values) > 0 {
-			req.Header[http.CanonicalHeaderKey(name)] = append([]string(nil), values...)
+		if canonicalName == "" {
+			canonicalName = http.CanonicalHeaderKey(rawName)
 		}
+		copied := make([]string, len(values))
+		copy(copied, values)
+		req.Header[canonicalName] = copied
 		return nil
 	}
-	for _, rule := range rules {
+	for i := range rules {
+		rule := &rules[i]
 		if rule.name == "*" || rule.pattern != nil {
-			// Include generated headers so false rules can remove defaults too.
-			// Broad rules run before exact rules and never create new names.
-			// Copy just the names once, rather than cloning all header values
-			// again for each regular expression.
-			if broadNames == nil {
-				broadNames = make(map[string]struct{}, len(incoming)+len(req.Header))
-				for name := range incoming {
-					broadNames[name] = struct{}{}
-				}
-				for name := range req.Header {
-					broadNames[name] = struct{}{}
-				}
-			}
-			for name := range broadNames {
-				if transportHeader(name) || credentialHeader(name) || connectionHeaders[strings.ToLower(name)] || (rule.pattern != nil && !rule.pattern.MatchString(name)) {
-					continue
-				}
-				if rule.copy {
-					if err := copyHeader(name, incoming.Values(name)); err != nil {
+			if rule.copy {
+				for name, values := range incoming {
+					if transportHeader(name) || credentialHeader(name) || isConnHeader(name) || (rule.pattern != nil && !rule.pattern.MatchString(name)) {
+						continue
+					}
+					if err := copyHeader("", name, values); err != nil {
 						return err
 					}
-				} else {
-					req.Header.Del(name)
+				}
+			} else {
+				for name := range req.Header {
+					if transportHeader(name) || credentialHeader(name) || isConnHeader(name) || (rule.pattern != nil && !rule.pattern.MatchString(name)) {
+						continue
+					}
+					delete(req.Header, name)
 				}
 			}
 			continue
 		}
+		canonical := rule.canonicalName
+		if canonical == "" {
+			canonical = http.CanonicalHeaderKey(rule.name)
+		}
 		if rule.literal {
+			if len(rule.segments) == 0 {
+				req.Header[canonical] = []string{rule.value}
+				continue
+			}
 			missing := false
-			var variableErr error
-			value := headerVariable.ReplaceAllStringFunc(rule.value, func(variable string) string {
-				if variable == "{api_key}" {
-					return apiKey
-				}
-				if variable == "{codex_user_agent}" || variable == "{claude_code_user_agent}" || variable == "{opencode_user_agent}" {
-					id := strings.TrimSuffix(strings.TrimPrefix(variable, "{"), "_user_agent}")
-					value, err := clientVersions.userAgent(id)
+			var sb strings.Builder
+			sb.Grow(len(rule.value) + 32)
+			for _, seg := range rule.segments {
+				switch seg.kind {
+				case headerVarNone:
+					sb.WriteString(seg.text)
+				case headerVarAPIKey:
+					sb.WriteString(apiKey)
+				case headerVarClientAgent:
+					ua, err := clientVersions.userAgent(seg.arg)
 					if err != nil {
-						variableErr = err
+						return err
 					}
-					return value
+					sb.WriteString(ua)
+				case headerVarClientHeader:
+					var val string
+					if vals := incoming[seg.arg]; len(vals) > 0 {
+						val = vals[0]
+					} else {
+						val = incoming.Get(seg.arg)
+					}
+					if val == "" {
+						missing = true
+						break
+					}
+					sb.WriteString(val)
 				}
-				name := strings.TrimSuffix(strings.TrimPrefix(variable, "{client_header:"), "}")
-				value := incoming.Get(name)
-				if value == "" {
-					missing = true
+				if missing {
+					break
 				}
-				return value
-			})
+			}
 			// Probes have no client headers; never substitute administrator credentials.
 			if missing {
 				continue
 			}
-			if variableErr != nil {
-				return variableErr
-			}
+			value := sb.String()
 			if !validHeaderValue(value) {
 				return fmt.Errorf("请求头 %q 替换后的值含非法字符", rule.name)
 			}
-			req.Header.Set(rule.name, value)
+			req.Header[canonical] = []string{value}
 		} else if rule.copy {
-			if err := copyHeader(rule.name, incoming.Values(rule.name)); err != nil {
+			var vals []string
+			if incoming != nil {
+				if v, ok := incoming[canonical]; ok {
+					vals = v
+				} else {
+					vals = incoming.Values(rule.name)
+				}
+			}
+			if err := copyHeader(canonical, rule.name, vals); err != nil {
 				return err
 			}
 		} else {
-			req.Header.Del(rule.name)
+			delete(req.Header, canonical)
 		}
 	}
 	return nil
