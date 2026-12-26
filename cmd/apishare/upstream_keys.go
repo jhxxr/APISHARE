@@ -36,10 +36,14 @@ type upstreamCredentialView struct {
 	Healthy        bool   `json:"healthy"`
 	Fails          int    `json:"fails"`
 	CooldownUntil  string `json:"cooldown_until,omitempty"`
+	ActiveRequests int64  `json:"active_requests"`
+	EWMALatencyMS  int64  `json:"ewma_latency_ms,omitempty"`
+	HalfOpen       bool   `json:"half_open,omitempty"`
 }
 
 func (up *Upstream) credentialViews() []upstreamCredentialView {
 	out := make([]upstreamCredentialView, 0, len(up.APIKeys))
+	nowUnix := time.Now().Unix()
 	for _, key := range up.APIKeys {
 		selected := up.withAPIKey(key)
 		state := selected.keyHealth()
@@ -47,8 +51,13 @@ func (up *Upstream) credentialViews() []upstreamCredentialView {
 		if limit := selected.openCodeRateLimit(); limit != nil && limit.until.After(until) {
 			until = limit.until
 		}
-		view := upstreamCredentialView{ID: key.ID, Name: key.Name, KeyMasked: maskKey(key.APIKey), ProxyID: key.ProxyID,
-			MaxConcurrency: key.MaxConcurrency, Disabled: key.Disabled, Healthy: !key.Disabled && selected.credentialAvailable(""), Fails: selected.relayFailures()}
+		healthy := !key.Disabled && selected.credentialAvailable("")
+		view := upstreamCredentialView{
+			ID: key.ID, Name: key.Name, KeyMasked: maskKey(key.APIKey), ProxyID: key.ProxyID,
+			MaxConcurrency: key.MaxConcurrency, Disabled: key.Disabled, Healthy: healthy, Fails: selected.relayFailures(),
+			ActiveRequests: selected.schedulerInFlight(), EWMALatencyMS: selected.schedulerEWMALatencyMS(nowUnix),
+			HalfOpen: healthy && selected.credentialHalfOpen(),
+		}
 		if !up.CooldownDisabled && time.Now().Before(until) {
 			view.CooldownUntil = until.UTC().Format(time.RFC3339)
 		}

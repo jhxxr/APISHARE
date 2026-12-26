@@ -57,8 +57,8 @@ function upstreamHealthHTML(item) {
   const usage = upstreamUsageFor(item), buckets = usage?.health || Array.from({length: 20}, () => ({calls: 0, successes: 0}));
   const calls = buckets.reduce((sum, b) => sum + b.calls, 0), successes = buckets.reduce((sum, b) => sum + b.successes, 0);
   const rate = calls ? Math.round(successes / calls * 100) + "%" : "—";
-  const status = !item.enabled ? "已停用" : !item.healthy ? "冷却中" : calls ? "健康" : "暂无调用";
-  const state = !item.enabled ? "off" : !item.healthy ? "warn" : calls ? "on" : "off";
+  const status = !item.enabled ? "已停用" : !item.healthy ? "冷却中" : item.half_open ? "半开探测" : calls ? "健康" : "暂无调用";
+  const state = !item.enabled ? "off" : !item.healthy || item.half_open ? "warn" : calls ? "on" : "off";
   const coolTitle = !item.healthy && item.cooldown_until ? ' title="' + esc("冷却至 " + fmtTime(item.cooldown_until)) + '"' : '';
   const start = upstreamOverviewCache ? new Date(upstreamOverviewCache.health_start).getTime() : 0;
   return '<div class="upstream-health"><div class="upstream-health-line" tabindex="0" role="img" aria-label="最近 200 分钟，' + calls + ' 次调用，' + successes + ' 次成功，成功率 ' + rate + '"><span class="upstream-health-bars">' + buckets.map((b, i) => {
@@ -86,7 +86,10 @@ function upstreamCooldownSummary(item) {
 function upstreamScheduleHTML(item) {
   const cd = upstreamCooldownSummary(item);
   const concurrency = Number(item.max_concurrency) || 0;
-  return '<button class="upstream-schedule" onclick="openUpstreamSection(' + item.id + ',\'editorRouting\')" title="' + esc("编辑优先级、权重与错误冷却 · " + cd.title) + '">P' + (Number(item.priority) || 0) + ' · W' + upstreamWeight(item) + (cd.short ? ' · ' + esc(cd.short) : '') + (concurrency ? ' · 并发 ≤ ' + concurrency : '') + '</button>';
+  const active = Number(item.active_requests) || 0;
+  const latency = Number(item.ewma_latency_ms) || 0;
+  const title = "编辑优先级、权重与错误冷却 · " + cd.title + (latency > 0 ? " · EWMA 延迟 " + latency + "ms" : "");
+  return '<button class="upstream-schedule" onclick="openUpstreamSection(' + item.id + ',\'editorRouting\')" title="' + esc(title) + '">P' + (Number(item.priority) || 0) + ' · W' + upstreamWeight(item) + (cd.short ? ' · ' + esc(cd.short) : '') + (concurrency ? ' · 并发 ≤ ' + concurrency : '') + (active > 0 ? ' · 在途 ' + active : '') + '</button>';
 }
 function upstreamMenuButton(item) {
   return '<button class="icon-btn upstream-more" onclick="showUpstreamMenu(' + item.id + ', this)" aria-label="' + esc(item.name) + '的更多操作" aria-haspopup="true" aria-expanded="false">' + icon("more") + '</button>';
