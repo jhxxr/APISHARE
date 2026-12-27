@@ -114,16 +114,6 @@ func syncUpHealthCountLocked() {
 	upHealthCount.Store(count)
 }
 
-func healthMarkFailure(id int64) {
-	var up *Upstream
-	if db != nil {
-		if candidate, err := cachedRoutingUpstream(id); err == nil {
-			up = candidate
-		}
-	}
-	healthMarkFailureAt(up, id, time.Time{}, time.Time{})
-}
-
 func healthMarkFailureForUpstream(up *Upstream, id int64, retryAfter time.Time) {
 	healthMarkFailureAt(up, id, retryAfter, time.Time{})
 }
