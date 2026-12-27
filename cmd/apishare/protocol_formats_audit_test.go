@@ -187,7 +187,7 @@ func TestFormatsAuditAnthropicParallelHistoryKeepsBatchOwnership(t *testing.T) {
 }
 
 func TestFormatsAuditLargeIDsSurviveEveryObjectRenderingPath(t *testing.T) {
-	call := canonCall{"c", "lookup", `{"id":9007199254740993}`}
+	call := canonCall{ID: "c", Name: "lookup", Arguments: `{"id":9007199254740993}`}
 	cr := &canonReq{Messages: []canonMsg{{Role: "assistant", Calls: []canonCall{call}}, {Role: "tool", ToolID: "c", ToolName: "lookup", Text: call.Arguments}}}
 	for _, format := range []clientFormat{FormatAnthropic, FormatGemini} {
 		wire, err := renderProtocolRequest(format, cr, "mapped")

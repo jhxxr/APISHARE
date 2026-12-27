@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
+	"unicode"
 )
 
 // The intermediate representation retains structured content; Text is only for accounting.
 type canonPart struct{ Kind, Text, URL, MIME, Data string }
-type canonCall struct{ ID, Name, Arguments string }
+type canonCall struct{ ID, Name, Arguments, ThoughtSignature string }
 type canonTool struct {
 	Name, Description string
 	Schema            any
@@ -108,7 +110,7 @@ func enrichCanonRequest(cr *canonReq, format clientFormat, body []byte) error {
 func enrichCanonRequestRaw(cr *canonReq, format clientFormat, raw map[string]json.RawMessage) error {
 	m := make(map[string]any, len(raw))
 	for _, field := range []string{
-		"metadata", "conversation_id", "top_p", "parallel_tool_calls", "reasoning_effort", "reasoning",
+		"metadata", "conversation_id", "prompt_cache_key", "top_p", "parallel_tool_calls", "reasoning_effort", "reasoning",
 		"output_config", "output_format", "thinking", "response_format", "context_management", "functions",
 		"function_call", "audio", "modalities", "text", "generationConfig", "stop", "stop_sequences",
 		"previous_response_id", "conversation", "n", "tools", "tool_choice", "toolConfig", "messages",
@@ -137,6 +139,12 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 	}
 	if cr.SessionID == "" {
 		cr.SessionID = claudeCodeSessionID(str(object(m["metadata"])["user_id"]))
+	}
+	if cr.SessionID == "" {
+		// Ignore keys over 256 bytes rather than merging sessions by truncation.
+		if key := strings.TrimSpace(str(m["prompt_cache_key"])); key != "" && len(key) <= 256 {
+			cr.SessionID = "pck:" + key
+		}
 	}
 	cr.Messages = nil
 	cr.System = ""
@@ -217,7 +225,11 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 	var pendingReasoningIDs []string
 	var pendingReasoningItems []canonReasoning
 	pendingAssigned := false
+	conversationStarted := false
 	appendMessage := func(msg canonMsg) {
+		if msg.Role == "assistant" || msg.Role == "tool" {
+			conversationStarted = true
+		}
 		for _, c := range msg.Calls {
 			toolNames[c.ID] = c.Name
 		}
@@ -261,7 +273,12 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 			j := object(v)
 			role := str(j["role"])
 			if role == "system" || role == "developer" {
-				cr.System = joinSystem(cr.System, contentText(j["content"]))
+				text := contentText(j["content"])
+				if !conversationStarted {
+					cr.System = joinSystem(cr.System, text)
+				} else {
+					appendMessage(canonMsg{Role: role, Text: text, Parts: []canonPart{{Kind: "text", Text: text}}})
+				}
 				continue
 			}
 			msg := canonMsg{Role: role, ToolID: str(j["tool_call_id"]), ToolName: str(j["name"])}
@@ -282,7 +299,7 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 				if str(c["type"]) != "function" || f == nil {
 					return unsupported("non-function tool calls")
 				}
-				msg.Calls = append(msg.Calls, canonCall{str(c["id"]), str(f["name"]), str(f["arguments"])})
+				msg.Calls = append(msg.Calls, canonCall{ID: str(c["id"]), Name: str(f["name"]), Arguments: str(f["arguments"]), ThoughtSignature: str(object(object(c["extra_content"])["google"])["thought_signature"])})
 			}
 			if j["function_call"] != nil {
 				return unsupported("legacy function_call")
@@ -298,6 +315,7 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 				j := object(v)
 				switch str(j["type"]) {
 				case "reasoning":
+					conversationStarted = true
 					if pendingAssigned {
 						pendingReasoning, pendingReasoningIDs = "", nil
 						pendingReasoningItems, pendingAssigned = nil, false
@@ -315,6 +333,7 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 					}
 					text := strings.Join(texts, "\n")
 					if text != "" {
+						conversationStarted = true
 						pendingReasoning = joinSystem(pendingReasoning, text)
 					}
 					pendingReasoningItems = append(pendingReasoningItems, canonReasoning{str(j["id"]), text})
@@ -324,7 +343,12 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 				case "", "message":
 					role := str(j["role"])
 					if role == "system" || role == "developer" {
-						cr.System = joinSystem(cr.System, contentText(j["content"]))
+						text := contentText(j["content"])
+						if !conversationStarted {
+							cr.System = joinSystem(cr.System, text)
+						} else {
+							appendMessage(canonMsg{Role: role, Text: text, Parts: []canonPart{{Kind: "text", Text: text}}})
+						}
 						continue
 					}
 					parts, err := parseCanonParts(format, j["content"])
@@ -333,7 +357,7 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 					}
 					appendMessage(canonMsg{Role: role, Parts: parts, Text: partsText(parts)})
 				case "function_call":
-					appendMessage(canonMsg{Role: "assistant", Calls: []canonCall{{str(j["call_id"]), str(j["name"]), argumentsText(j["arguments"])}}})
+					appendMessage(canonMsg{Role: "assistant", Calls: []canonCall{{ID: str(j["call_id"]), Name: str(j["name"]), Arguments: argumentsText(j["arguments"])}}})
 				case "function_call_output":
 					if text, ok := codexDelegationInput(j); ok {
 						appendMessage(canonMsg{Role: "user", Text: text, Parts: []canonPart{{Kind: "text", Text: text}}})
@@ -384,9 +408,13 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 					}
 				}
 				if text := partsText(parts); text != "" {
-					cr.System = joinSystem(cr.System, text)
-					if len(cr.Messages) == 0 {
-						systemForInput = cr.System
+					if !conversationStarted {
+						cr.System = joinSystem(cr.System, text)
+						if len(cr.Messages) == 0 {
+							systemForInput = cr.System
+						}
+					} else {
+						appendMessage(canonMsg{Role: "system", Text: text, Parts: []canonPart{{Kind: "text", Text: text}}})
 					}
 				}
 				continue
@@ -407,7 +435,7 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 				b := object(v)
 				switch str(b["type"]) {
 				case "tool_use":
-					msg.Calls = append(msg.Calls, canonCall{str(b["id"]), str(b["name"]), jsonText(b["input"])})
+					msg.Calls = append(msg.Calls, canonCall{ID: str(b["id"]), Name: str(b["name"]), Arguments: jsonText(b["input"])})
 				case "tool_result":
 					flush()
 					parts, err := parseCanonParts(format, b["content"])
@@ -477,7 +505,7 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 					if id == "" {
 						id = fmt.Sprintf("call_%d_%d", len(cr.Messages), len(msg.Calls))
 					}
-					msg.Calls = append(msg.Calls, canonCall{id, str(f["name"]), jsonText(f["args"])})
+					msg.Calls = append(msg.Calls, canonCall{ID: id, Name: str(f["name"]), Arguments: jsonText(f["args"]), ThoughtSignature: str(b["thoughtSignature"])})
 					continue
 				}
 				if f := object(b["functionResponse"]); f != nil {
@@ -518,7 +546,7 @@ func enrichCanonRequestObject(cr *canonReq, format clientFormat, m map[string]an
 		}
 	}
 	for _, msg := range cr.Messages {
-		if msg.Role != "user" && msg.Role != "assistant" && msg.Role != "tool" {
+		if msg.Role != "user" && msg.Role != "assistant" && msg.Role != "tool" && msg.Role != "system" && msg.Role != "developer" {
 			return fmt.Errorf("invalid message role %q", msg.Role)
 		}
 		if msg.Role == "tool" && msg.ToolID == "" {
@@ -633,8 +661,35 @@ func parseCanonParts(format clientFormat, v any) ([]canonPart, error) {
 	return out, nil
 }
 
+func isPlaceholderToolEntry(format clientFormat, entry any) bool {
+	if format != FormatOpenAIResponse && format != FormatAnthropic {
+		return false
+	}
+	if entry == nil {
+		return true
+	}
+	raw, exists := object(entry)["type"]
+	if raw == nil {
+		return exists
+	}
+	typ, ok := raw.(string)
+	if !ok {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case "none", "null":
+		return true
+	case "":
+		return format == FormatOpenAIResponse
+	}
+	return false
+}
+
 func parseCanonTools(cr *canonReq, format clientFormat, m map[string]any) error {
 	for _, v := range array(m["tools"]) {
+		if isPlaceholderToolEntry(format, v) {
+			continue
+		}
 		j := object(v)
 		if format == FormatGemini {
 			decls := array(j["functionDeclarations"])
@@ -667,7 +722,7 @@ func parseCanonTools(cr *canonReq, format clientFormat, m map[string]any) error 
 				return unsupported("Responses built-in tools")
 			}
 		case FormatAnthropic:
-			if typ := str(j["type"]); typ != "" && typ != "custom" {
+			if typ, exists := j["type"]; exists && typ != "" && typ != "custom" {
 				return unsupported("Anthropic server tools")
 			}
 			schemaKey = "input_schema"
@@ -966,6 +1021,36 @@ func isJSONObjectValue(value any) bool {
 	}
 }
 
+var claudeAttributionField = regexp.MustCompile(`^[ \t]*([a-z_]+)=[^;\r\n]*([;\n]|\r\n)`)
+
+func stripClaudeCodeAttribution(system string) string {
+	const prefix = "x-anthropic-billing-header:"
+	header := strings.TrimLeftFunc(system, unicode.IsSpace)
+	if !strings.HasPrefix(header, prefix) {
+		return system
+	}
+	// contentText may concatenate the next block without a newline. Only
+	// consume consecutive complete fields, never scan the body for a final ';'.
+	window := header[:min(len(header), 512)]
+	end := len(prefix)
+	matched := false
+	for {
+		field := claudeAttributionField.FindStringSubmatch(window[end:])
+		if field == nil {
+			break
+		}
+		matched = matched || field[1] == "cc_version" || field[1] == "cch"
+		end += len(field[0])
+		if field[2] != ";" {
+			break
+		}
+	}
+	if !matched {
+		return system
+	}
+	return strings.TrimLeftFunc(header[end:], unicode.IsSpace)
+}
+
 func renderProtocolRequest(format clientFormat, cr *canonReq, model string, outputModes ...string) ([]byte, error) {
 	if cr.ConversionError != nil {
 		return nil, cr.ConversionError
@@ -981,8 +1066,12 @@ func renderProtocolRequest(format clientFormat, cr *canonReq, model string, outp
 	}
 	m := map[string]any{"model": model, "stream": cr.Stream}
 	msgs := []any{}
-	if cr.System != "" && format == FormatOpenAIChat {
-		msgs = append(msgs, map[string]any{"role": "system", "content": cr.System})
+	effectiveSystem := cr.System
+	if format != FormatAnthropic {
+		effectiveSystem = stripClaudeCodeAttribution(cr.System)
+	}
+	if effectiveSystem != "" && format == FormatOpenAIChat {
+		msgs = append(msgs, map[string]any{"role": "system", "content": effectiveSystem})
 	}
 	messages := cr.Messages
 	if format == FormatOpenAIChat || format == FormatGemini {
@@ -1050,6 +1139,11 @@ func renderProtocolRequest(format clientFormat, cr *canonReq, model string, outp
 			}
 		case FormatAnthropic:
 			role := msg.Role
+			if role == "system" || role == "developer" {
+				role = "user"
+				text := partsText(messageParts(msg))
+				parts = []any{map[string]any{"type": "text", "text": "<system-reminder>\n" + text + "\n</system-reminder>"}}
+			}
 			if role == "tool" {
 				role = "user"
 				parts = []any{map[string]any{"type": "tool_result", "tool_use_id": msg.ToolID, "content": parts}}
@@ -1069,6 +1163,10 @@ func renderProtocolRequest(format clientFormat, cr *canonReq, model string, outp
 			}
 		case FormatGemini:
 			role := "user"
+			if msg.Role == "system" || msg.Role == "developer" {
+				text := partsText(messageParts(msg))
+				parts = []any{map[string]any{"text": "<system-reminder>\n" + text + "\n</system-reminder>"}}
+			}
 			if msg.Role == "assistant" {
 				role = "model"
 			}
@@ -1089,7 +1187,15 @@ func renderProtocolRequest(format clientFormat, cr *canonReq, model string, outp
 				if decodeErr != nil {
 					return nil, fmt.Errorf("invalid Gemini function arguments: %w", decodeErr)
 				}
-				parts = append(parts, map[string]any{"functionCall": map[string]any{"id": c.ID, "name": c.Name, "args": args}})
+				part := map[string]any{"functionCall": map[string]any{"id": c.ID, "name": c.Name, "args": args}}
+				sig := c.ThoughtSignature
+				if sig == "" {
+					sig = lookupThoughtSignature(c.ID)
+				}
+				if sig != "" {
+					part["thoughtSignature"] = sig
+				}
+				parts = append(parts, part)
 			}
 			msgs = append(msgs, map[string]any{"role": role, "parts": parts})
 		}
@@ -1106,16 +1212,16 @@ func renderProtocolRequest(format clientFormat, cr *canonReq, model string, outp
 		if cr.MaxTokens <= 0 {
 			m["max_tokens"] = 4096
 		}
-		if cr.System != "" {
-			m["system"] = cr.System
+		if effectiveSystem != "" {
+			m["system"] = effectiveSystem
 		}
 		if len(cr.Stop) > 0 {
 			m["stop_sequences"] = cr.Stop
 		}
 	case FormatOpenAIResponse:
 		m["input"] = msgs
-		if cr.System != "" {
-			m["instructions"] = cr.System
+		if effectiveSystem != "" {
+			m["instructions"] = effectiveSystem
 		}
 		if cr.MaxTokens > 0 {
 			m["max_output_tokens"] = cr.MaxTokens
@@ -1130,8 +1236,8 @@ func renderProtocolRequest(format clientFormat, cr *canonReq, model string, outp
 		delete(m, "model")
 		delete(m, "stream")
 		m["contents"] = msgs
-		if cr.System != "" {
-			m["systemInstruction"] = map[string]any{"parts": []any{map[string]any{"text": cr.System}}}
+		if effectiveSystem != "" {
+			m["systemInstruction"] = map[string]any{"parts": []any{map[string]any{"text": effectiveSystem}}}
 		}
 		if cr.MaxTokens > 0 {
 			gc["maxOutputTokens"] = cr.MaxTokens
@@ -1175,7 +1281,7 @@ func renderProtocolRequest(format clientFormat, cr *canonReq, model string, outp
 		if len(gc) > 0 {
 			m["generationConfig"] = gc
 		}
-	} else {
+	} else if format != FormatAnthropic || !anthropicRejectsSampling(model) {
 		if cr.Temperature != nil {
 			m["temperature"] = *cr.Temperature
 		}

@@ -25,7 +25,7 @@ func TestResponsesReasoningReplayIsScopedAndBounded(t *testing.T) {
 	resetResponseReasoningForTest(t)
 	scope := responseReplayScope{1, 2, "alias", "deepseek"}
 	cacheResponseReasoning(scope, "rs_1", "Plan the edit")
-	messages := []canonMsg{{Role: "assistant", ReasoningIDs: []string{"rs_1"}, Calls: []canonCall{{"call_1", "exec", "{}"}}}}
+	messages := []canonMsg{{Role: "assistant", ReasoningIDs: []string{"rs_1"}, Calls: []canonCall{{ID: "call_1", Name: "exec", Arguments: "{}"}}}}
 	if got := replayResponseReasoning(messages, scope)[0].Reasoning; got != "Plan the edit" {
 		t.Fatalf("reasoning = %q", got)
 	}

@@ -246,14 +246,22 @@ func TestClientUserAgentTemplatesOnRelayAndProbes(t *testing.T) {
 				t.Fatal("version change did not invalidate model catalog cache")
 			}
 			req := httptest.NewRequest("POST", "http://upstream.invalid", nil)
-			if err := applyHeaderOverrides(req, u.HeaderOverrides, "key", nil); err != nil || req.UserAgent() != clientUserAgent(id, "3.0.0") {
+			rules, err := parseHeaderOverrides(u.HeaderOverrides)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := applyHeaderRules(req, rules, "key", nil); err != nil || req.UserAgent() != clientUserAgent(id, "3.0.0") {
 				t.Fatal("saved template did not follow detected new version")
 			}
 		})
 	}
 	useTestClientVersions(t, newClientVersionService(http.DefaultClient, officialClientVersionSources, nil))
 	req := httptest.NewRequest("POST", "http://upstream.invalid", nil)
-	if err := applyHeaderOverrides(req, `{"User-Agent":"{codex_user_agent}"}`, "key", nil); err == nil {
+	rules, err := parseHeaderOverrides(`{"User-Agent":"{codex_user_agent}"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyHeaderRules(req, rules, "key", nil); err == nil {
 		t.Fatal("undetected template sent an unresolved placeholder")
 	}
 }

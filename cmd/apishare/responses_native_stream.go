@@ -10,14 +10,6 @@ import (
 
 // Recognize only known initialization events. Unknown events, opaque output and
 // tool activity commit the native stream conservatively to avoid replaying work.
-func nativeSSEPrelude(format clientFormat, payload string) bool {
-	var event map[string]any
-	if json.Unmarshal([]byte(payload), &event) != nil {
-		return false
-	}
-	return nativeSSEPreludeObject(format, event)
-}
-
 func nativeSSEPreludeObject(format clientFormat, event map[string]any) bool {
 	emptyFields := func(value map[string]any, ignored ...string) bool {
 		for field, v := range value {
@@ -99,20 +91,12 @@ func nativeSSEPreludeObject(format clientFormat, event map[string]any) bool {
 	return false
 }
 
-func nativeSSETerminal(format clientFormat, payload string) (bool, error) {
-	if payload == "[DONE]" {
-		return format == FormatOpenAIChat, nil
-	}
-	var event map[string]any
-	if json.Unmarshal([]byte(payload), &event) != nil {
-		return false, fmt.Errorf("invalid upstream SSE JSON")
-	}
-	return nativeSSETerminalObject(format, event)
-}
-
 func nativeSSETerminalObject(format clientFormat, event map[string]any) (bool, error) {
 	response := object(event["response"])
 	if event["error"] != nil || str(event["type"]) == "error" || str(event["type"]) == "response.failed" || response["error"] != nil || str(response["status"]) == "failed" {
+		if detail := protocolErrorDetails(jsonText(event)); isDeterministicClientError(detail) {
+			return false, detail
+		}
 		return false, fmt.Errorf("upstream stream returned an error")
 	}
 	switch format {

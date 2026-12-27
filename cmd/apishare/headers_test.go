@@ -69,7 +69,11 @@ func TestHeaderOverridesRulesAndCredentialFiltering(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		req := httptest.NewRequest("POST", "http://example.invalid", nil)
 		req.Header.Set("Authorization", "Bearer default")
-		if err := applyHeaderOverrides(req, raw, "upstream-key", incoming); err != nil {
+		rules, err := parseHeaderOverrides(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := applyHeaderRules(req, rules, "upstream-key", incoming); err != nil {
 			t.Fatal(err)
 		}
 		for name, want := range map[string]string{"Authorization": "Bearer upstream-key", "X-Foo": "prefix client-value upstream-key", "X-Trace-ID": "fixed", "Anthropic-Beta": "feature", "User-Agent": "client-agent", "X-Exact": "exact"} {
@@ -95,22 +99,38 @@ func TestHeaderOverridesRulesAndCredentialFiltering(t *testing.T) {
 func TestHeaderOverridesMissingVariablesAndInjection(t *testing.T) {
 	req := httptest.NewRequest("POST", "http://example.invalid", nil)
 	req.Header.Set("Authorization", "Bearer upstream-key")
-	if err := applyHeaderOverrides(req, `{"*":true,"Authorization":"Bearer {client_header:Authorization}","X-Missing":"{client_header:X-Foo}"}`, "upstream-key", nil); err != nil {
+	rules, err := parseHeaderOverrides(`{"*":true,"Authorization":"Bearer {client_header:Authorization}","X-Missing":"{client_header:X-Foo}"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyHeaderRules(req, rules, "upstream-key", nil); err != nil {
 		t.Fatal(err)
 	}
 	if req.Header.Get("Authorization") != "Bearer upstream-key" || req.Header.Get("X-Missing") != "" {
 		t.Fatal("missing client variables changed defaults")
 	}
-	if err := applyHeaderOverrides(req, `{"Authorization":false}`, "key", nil); err != nil || req.Header.Get("Authorization") != "" {
+	rules, err = parseHeaderOverrides(`{"Authorization":false}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyHeaderRules(req, rules, "key", nil); err != nil || req.Header.Get("Authorization") != "" {
 		t.Fatal("explicit removal failed")
 	}
 	incoming := http.Header{"X-Foo": []string{"{api_key}"}}
-	if err := applyHeaderOverrides(req, `{"X-Foo":"{client_header:X-Foo}"}`, "secret", incoming); err != nil || req.Header.Get("X-Foo") != "{api_key}" {
+	rules, err = parseHeaderOverrides(`{"X-Foo":"{client_header:X-Foo}"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyHeaderRules(req, rules, "secret", incoming); err != nil || req.Header.Get("X-Foo") != "{api_key}" {
 		t.Fatal("substituted a variable inside a client value")
 	}
 	incoming.Set("X-Foo", "private\r\nInjected: value")
 	for _, raw := range []string{`{"*":true}`, `{"X-Foo":true}`, `{"X-Other":"{client_header:X-Foo}"}`} {
-		if err := applyHeaderOverrides(req, raw, "key", incoming); err == nil || strings.Contains(err.Error(), "private") {
+		rules, err := parseHeaderOverrides(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := applyHeaderRules(req, rules, "key", incoming); err == nil || strings.Contains(err.Error(), "private") {
 			t.Fatal("header injection accepted or exposed")
 		}
 	}

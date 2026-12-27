@@ -328,7 +328,7 @@ func checkClientStream(t *testing.T, format clientFormat, body string) {
 				for _, v := range array(object(cand["content"])["parts"]) {
 					p := object(v)
 					if call := object(p["functionCall"]); call != nil {
-						r.Blocks = append(r.Blocks, responseBlock{Kind: "tool", Call: canonCall{str(call["id"]), str(call["name"]), jsonText(call["args"])}})
+						r.Blocks = append(r.Blocks, responseBlock{Kind: "tool", Call: canonCall{ID: str(call["id"]), Name: str(call["name"]), Arguments: jsonText(call["args"])}})
 					}
 				}
 			}

@@ -56,7 +56,7 @@ func TestBillingAuditDeepSeekFlashCanonicalPrice(t *testing.T) {
 					t.Fatalf("wrong canonical price for %q: %+v / %s / %s", name, price, source, model)
 				}
 				lookup, lookupSource := lookupPrice(name)
-				if lookup.In != price.In || lookupSource != source || priceFor(name, 100, 10) <= 0 {
+				if lookup.In != price.In || lookupSource != source || costForUsage(billingUsage{Input: 100, Output: 10}, lookup).Total <= 0 {
 					t.Fatal("admin lookup or legacy price calculation bypassed canonical billing")
 				}
 			}

@@ -92,6 +92,55 @@ func (d *protocolDecoder) flushChatTools() ([]streamDelta, error) {
 	}
 	return out, nil
 }
+
+type upstreamClientError struct {
+	Code    string
+	Type    string
+	Message string
+}
+
+func (e *upstreamClientError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return "upstream rejected the client request"
+}
+
+func protocolErrorDetails(payload string) *upstreamClientError {
+	j, err := decodeProtocolObject([]byte(payload))
+	if err != nil {
+		return nil
+	}
+	root := object(j["error"])
+	if root == nil {
+		root = object(object(j["response"])["error"])
+	}
+	if root == nil && (str(j["type"]) == "error" || j["error"] != nil) {
+		root = j
+	}
+	if root == nil {
+		return nil
+	}
+	get := func(keys ...string) string {
+		for _, key := range keys {
+			if value := str(root[key]); value != "" {
+				return value
+			}
+		}
+		return ""
+	}
+	return &upstreamClientError{Code: get("code", "type"), Type: get("type", "code"), Message: get("message")}
+}
+
+func isDeterministicClientError(err *upstreamClientError) bool {
+	if err == nil {
+		return false
+	}
+	code := strings.ToLower(strings.TrimSpace(err.Code))
+	typ := strings.ToLower(strings.TrimSpace(err.Type))
+	return code == "invalid_request" || code == "invalid_request_error" || typ == "invalid_request" || typ == "invalid_request_error"
+}
+
 func (d *protocolDecoder) decode(payload string) ([]streamDelta, upstreamUsage, error) {
 	if payload == "[DONE]" {
 		if d.format != FormatOpenAIChat {
@@ -106,7 +155,15 @@ func (d *protocolDecoder) decode(payload string) ([]streamDelta, upstreamUsage, 
 		return nil, upstreamUsage{}, withFailurePayload(fmt.Errorf("invalid upstream SSE JSON"), payload)
 	}
 	if j["error"] != nil || str(j["type"]) == "error" || str(j["type"]) == "response.failed" {
-		return nil, upstreamUsage{}, withFailurePayload(fmt.Errorf("upstream stream returned an error"), payload)
+		detail := protocolErrorDetails(payload)
+		if isDeterministicClientError(detail) {
+			return nil, upstreamUsage{}, detail
+		}
+		message := "upstream stream returned an error"
+		if detail != nil && detail.Message != "" {
+			message = detail.Message
+		}
+		return nil, upstreamUsage{}, withFailurePayload(fmt.Errorf("%s", message), payload)
 	}
 	out := []streamDelta{}
 	u := upstreamUsage{}
@@ -165,7 +222,7 @@ func (d *protocolDecoder) decode(payload string) ([]streamDelta, upstreamUsage, 
 			}
 			d.announced[index] = true
 		}
-		out = append(out, streamDelta{fmt.Sprintf("tool_%d", index), responseBlock{Kind: "tool", Call: canonCall{c.ID, c.Name, args}}})
+		out = append(out, streamDelta{fmt.Sprintf("tool_%d", index), responseBlock{Kind: "tool", Call: canonCall{ID: c.ID, Name: c.Name, Arguments: args}}})
 		if d.format == FormatOpenAIResponse {
 			d.announced[index] = true
 		}
@@ -333,7 +390,13 @@ func (d *protocolDecoder) decode(payload string) ([]streamDelta, upstreamUsage, 
 				p := object(v)
 				if f := object(p["functionCall"]); f != nil {
 					index := len(d.tools)
-					tool(index, str(f["id"]), str(f["name"]), jsonText(f["args"]))
+					id := str(f["id"])
+					if id == "" {
+						// A signature may arrive in a later chunk, after the ID is sent.
+						id = protocolID("call_")
+					}
+					tool(index, id, str(f["name"]), jsonText(f["args"]))
+					rememberThoughtSignature(id, str(p["thoughtSignature"]))
 				} else if text, ok := p["text"].(string); ok {
 					kind := "text"
 					if p["thought"] == true {
@@ -341,7 +404,15 @@ func (d *protocolDecoder) decode(payload string) ([]streamDelta, upstreamUsage, 
 					}
 					add(fmt.Sprintf("%s_%d", kind, i), kind, text)
 				} else if p["thoughtSignature"] != nil && len(p) == 1 {
-					// Do not expose provider-specific signatures as text.
+					latest := -1
+					for index, call := range d.tools {
+						if index > latest && call.ID != "" {
+							latest = index
+						}
+					}
+					if latest >= 0 {
+						rememberThoughtSignature(d.tools[latest].ID, str(p["thoughtSignature"]))
+					}
 				} else {
 					return nil, u, unsupported("streamed Gemini non-text part")
 				}
@@ -440,7 +511,15 @@ func (d *protocolDecoder) decode(payload string) ([]streamDelta, upstreamUsage, 
 				r = j
 			}
 			if r["error"] != nil || str(r["status"]) == "failed" {
-				return nil, u, withFailurePayload(fmt.Errorf("upstream response failed"), payload)
+				detail := protocolErrorDetails(payload)
+				if isDeterministicClientError(detail) {
+					return nil, u, detail
+				}
+				message := "upstream response failed"
+				if detail != nil && detail.Message != "" {
+					message = detail.Message
+				}
+				return nil, u, withFailurePayload(fmt.Errorf("%s", message), payload)
 			}
 			for index, raw := range array(r["output"]) {
 				if err := responseItem(index, object(raw)); err != nil {

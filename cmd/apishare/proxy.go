@@ -133,6 +133,7 @@ func (i *relayInfo) protocolUsage() upstreamUsage {
 
 // relayTask 一次转发所需的全部上下文。
 type relayTask struct {
+	sessionKey                string
 	client                    *requestClientState
 	traceID                   string
 	failureBody               []byte
@@ -300,6 +301,7 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 		// messages from different users must not share an upstream, its key,
 		// or its proxy egress.
 		skey := scopedSessionKey(ak.ID, sessionKeyFromCanon(endpoint, c.Request.Header, cr))
+		task.sessionKey = skey
 
 		tried := map[int64]bool{}
 		triedKeys := map[string]bool{}
@@ -346,6 +348,10 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 				capacityReroutes++
 				i--
 				continue
+			}
+			var clientErr *upstreamClientError
+			if errors.As(attemptErr, &clientErr) {
+				break
 			}
 			var redactErr *requestredact.Error
 			if errors.As(attemptErr, &redactErr) {
@@ -435,6 +441,35 @@ func nativeEndpoint(format clientFormat, cr *canonReq) string {
 	}
 }
 
+func writeProtocolClientError(c *gin.Context, format clientFormat, err *upstreamClientError) {
+	status := http.StatusBadRequest
+	message := err.Error()
+	var body any
+	switch format {
+	case FormatAnthropic:
+		typ := err.Type
+		if typ == "" {
+			typ = err.Code
+		}
+		if typ == "" {
+			typ = "invalid_request_error"
+		}
+		body = gin.H{"type": "error", "error": gin.H{"type": typ, "message": message}}
+	case FormatGemini:
+		body = gin.H{"error": gin.H{"code": status, "message": message, "status": "INVALID_ARGUMENT"}}
+	case FormatOpenAIResponse:
+		errorBody := gin.H{"message": message, "code": err.Code}
+		if err.Type != "" {
+			errorBody["type"] = err.Type
+		}
+		body = gin.H{"error": errorBody}
+	default:
+		errorBody := gin.H{"message": message, "type": err.Type, "code": err.Code}
+		body = gin.H{"error": errorBody}
+	}
+	c.JSON(status, body)
+}
+
 func finalizeCall(c *gin.Context, ak ApiKey, task *relayTask, info relayInfo, wrote bool, lastErr error, inputTokensEst int) {
 	if task.client == nil {
 		task.client = requestClientFor(c)
@@ -449,6 +484,11 @@ func finalizeCall(c *gin.Context, ak ApiKey, task *relayTask, info relayInfo, wr
 		insertFailureLog(ak, info, task, status, summary)
 	}
 	if !wrote {
+		var clientErr *upstreamClientError
+		if errors.As(lastErr, &clientErr) {
+			writeProtocolClientError(c, task.format, clientErr)
+			return
+		}
 		if errors.Is(lastErr, errUpstreamAtCapacity) {
 			writeUpstreamCapacity(c, task.format)
 			return
@@ -631,6 +671,13 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 				reqBody = mapReasoningEffortBody(reqBody, wireFormat, effortLevels)
 			}
 		}
+		if wireFormat == FormatAnthropic && anthropicRejectsSampling(upModel) {
+			reqBody, err = shapeNativeAnthropic(reqBody)
+			if err != nil {
+				info.Status = http.StatusBadRequest
+				return info, false, &protocolConversionError{err}
+			}
+		}
 	} else {
 		// Each failover starts from the client's original effort, not the value
 		// mapped for the previous upstream.
@@ -722,6 +769,9 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 	}
 	if info.agentPurge != nil || task.requestRedaction != nil && task.requestRedaction.Config.Mode != requestredact.ModeOff {
 		info.finalBody, info.finalFormat = reqBody, wireFormat
+	}
+	if wireFormat == FormatGemini {
+		observeGeminiPrefix(task.sessionKey, upModel, up.Name, reqBody)
 	}
 	requestCtx, cancelCause, cleanupRequestCtx := newRelayRequestContext(c.Request.Context(), task.stream, relayNetwork.NonStreamDisconnectTimeout)
 	defer cleanupRequestCtx()
@@ -853,7 +903,8 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 		finishTelemetry(telemetryLatency, err == nil && info.Status >= 200 && info.Status < 300)
 		var toolLimit *upstreamToolLimitError
 		var redactionFailure *requestredact.Error
-		if c.Request.Context().Err() != nil || errors.Is(err, errDownstreamWrite) || errors.As(err, &toolLimit) || errors.As(err, &redactionFailure) {
+		var clientError *upstreamClientError
+		if c.Request.Context().Err() != nil || errors.Is(err, errDownstreamWrite) || errors.As(err, &toolLimit) || errors.As(err, &redactionFailure) || errors.As(err, &clientError) {
 			return
 		}
 		if up.isOpenCode() && rateLimit != nil && up.selectedKeyID == "" {

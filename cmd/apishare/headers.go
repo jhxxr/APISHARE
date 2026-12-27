@@ -209,14 +209,6 @@ func parseHeaderOverrides(raw string) ([]headerRule, error) {
 	return rules, nil
 }
 
-func applyHeaderOverrides(req *http.Request, raw, apiKey string, incoming http.Header) error {
-	rules, err := parseHeaderOverrides(raw)
-	if err != nil {
-		return err
-	}
-	return applyHeaderRules(req, rules, apiKey, incoming)
-}
-
 func applyHeaderRules(req *http.Request, rules []headerRule, apiKey string, incoming http.Header) error {
 	if len(rules) == 0 {
 		return nil

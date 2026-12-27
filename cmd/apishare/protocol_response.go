@@ -223,7 +223,7 @@ func parseProtocolResponse(format clientFormat, body []byte) (*canonResponse, er
 			if str(c["type"]) != "function" || f == nil {
 				return nil, unsupported("upstream non-function tool call")
 			}
-			r.Blocks = append(r.Blocks, responseBlock{Kind: "tool", Call: canonCall{str(c["id"]), str(f["name"]), str(f["arguments"])}})
+			r.Blocks = append(r.Blocks, responseBlock{Kind: "tool", Call: canonCall{ID: str(c["id"]), Name: str(f["name"]), Arguments: str(f["arguments"])}})
 		}
 		if str(ch["finish_reason"]) != "" && r.Finish != "content_filter" {
 			r.Finish = normalizeFinish(str(ch["finish_reason"]))
@@ -244,7 +244,7 @@ func parseProtocolResponse(format clientFormat, body []byte) (*canonResponse, er
 			case "thinking":
 				r.Blocks = append(r.Blocks, responseBlock{Kind: "thinking", Text: str(b["thinking"])})
 			case "tool_use":
-				r.Blocks = append(r.Blocks, responseBlock{Kind: "tool", Call: canonCall{str(b["id"]), str(b["name"]), jsonText(b["input"])}})
+				r.Blocks = append(r.Blocks, responseBlock{Kind: "tool", Call: canonCall{ID: str(b["id"]), Name: str(b["name"]), Arguments: jsonText(b["input"])}})
 			default:
 				return nil, unsupported("upstream content block " + str(b["type"]))
 			}
@@ -267,7 +267,7 @@ func parseProtocolResponse(format clientFormat, body []byte) (*canonResponse, er
 		for _, v := range array(object(c["content"])["parts"]) {
 			p := object(v)
 			if f := object(p["functionCall"]); f != nil {
-				r.Blocks = append(r.Blocks, responseBlock{Kind: "tool", Call: canonCall{str(f["id"]), str(f["name"]), jsonText(f["args"])}})
+				r.Blocks = append(r.Blocks, responseBlock{Kind: "tool", Call: canonCall{ID: str(f["id"]), Name: str(f["name"]), Arguments: jsonText(f["args"]), ThoughtSignature: str(p["thoughtSignature"])}})
 			} else if s, ok := p["text"].(string); ok {
 				kind := "text"
 				if p["thought"] == true {
@@ -275,7 +275,15 @@ func parseProtocolResponse(format clientFormat, body []byte) (*canonResponse, er
 				}
 				r.Blocks = append(r.Blocks, responseBlock{Kind: kind, Text: s})
 			} else if p["thoughtSignature"] != nil && len(p) == 1 {
-				// A signature-only trailer carries no portable output content.
+				for i := len(r.Blocks) - 1; i >= 0; i-- {
+					b := &r.Blocks[i]
+					if b.Kind == "tool" {
+						if b.Call.ThoughtSignature == "" {
+							b.Call.ThoughtSignature = str(p["thoughtSignature"])
+						}
+						break
+					}
+				}
 			} else {
 				return nil, unsupported("upstream Gemini non-text part")
 			}
@@ -306,7 +314,7 @@ func parseProtocolResponse(format clientFormat, body []byte) (*canonResponse, er
 					}
 				}
 			case "function_call":
-				r.Blocks = append(r.Blocks, responseBlock{Kind: "tool", Call: canonCall{str(o["call_id"]), str(o["name"]), str(o["arguments"])}})
+				r.Blocks = append(r.Blocks, responseBlock{Kind: "tool", Call: canonCall{ID: str(o["call_id"]), Name: str(o["name"]), Arguments: str(o["arguments"])}})
 			case "reasoning":
 				parts := array(o["summary"])
 				if len(parts) == 0 {
@@ -327,7 +335,16 @@ func parseProtocolResponse(format clientFormat, body []byte) (*canonResponse, er
 		}
 		r.Usage = readUsage(object(j["usage"]), format)
 	}
-	return normalizeProtocolResponse(r)
+	r, err := normalizeProtocolResponse(r)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range r.Blocks {
+		if b.Kind == "tool" && b.Call.ThoughtSignature != "" {
+			rememberThoughtSignature(b.Call.ID, b.Call.ThoughtSignature)
+		}
+	}
+	return r, nil
 }
 
 func normalizeProtocolResponse(r *canonResponse) (*canonResponse, error) {

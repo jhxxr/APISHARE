@@ -10,19 +10,20 @@ import (
 )
 
 func parseClientRequestLegacy(format clientFormat, body []byte, pathModel string) (*canonReq, error) {
-	var (
-		cr  *canonReq
-		err error
-	)
+	raw, err := rawMap(body)
+	if err != nil {
+		return nil, err
+	}
+	var cr *canonReq
 	switch format {
 	case FormatOpenAIChat:
-		cr, err = parseOpenAIChat(body)
+		cr, err = parseOpenAIChatRaw(raw)
 	case FormatOpenAIResponse:
-		cr, err = parseOpenAIResponses(body)
+		cr, err = parseOpenAIResponsesRaw(raw, body)
 	case FormatAnthropic:
-		cr, err = parseAnthropicMessages(body)
+		cr, err = parseAnthropicMessagesRaw(raw, body)
 	case FormatGemini:
-		cr, err = parseGeminiBody(body, pathModel)
+		cr, err = parseGeminiBodyRaw(raw, pathModel)
 	default:
 		return nil, fmt.Errorf("unknown client format")
 	}

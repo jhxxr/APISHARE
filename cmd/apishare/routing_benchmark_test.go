@@ -36,7 +36,11 @@ func BenchmarkHeaderOverrides(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		req, _ := http.NewRequest("POST", "http://upstream.invalid/v1/chat/completions", nil)
-		if err := applyHeaderOverrides(req, raw, "upstream-key", incoming); err != nil {
+		rules, err := parseHeaderOverrides(raw)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := applyHeaderRules(req, rules, "upstream-key", incoming); err != nil {
 			b.Fatal(err)
 		}
 	}

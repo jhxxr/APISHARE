@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -133,7 +137,11 @@ func protocolReasoningEffort(target clientFormat, cr *canonReq) string {
 	if cr.ReasoningEffort != "" || cr.ThinkingBudget == nil || (target != FormatOpenAIChat && target != FormatOpenAIResponse) {
 		return cr.ReasoningEffort
 	}
-	switch budget := *cr.ThinkingBudget; {
+	return thinkingBudgetLevel(*cr.ThinkingBudget)
+}
+
+func thinkingBudgetLevel(budget int) string {
+	switch {
 	case budget <= 1024:
 		return "low"
 	case budget <= 8192:
@@ -141,6 +149,91 @@ func protocolReasoningEffort(target clientFormat, cr *canonReq) string {
 	default:
 		return "high"
 	}
+}
+
+// Patch only selected members, keeping native prompt fields byte-for-byte intact.
+// A nil replacement removes the member.
+func patchAnthropicFields(body []byte, changes map[string][]byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, fmt.Errorf("expected Anthropic JSON object")
+	}
+	out := []byte{'{'}
+	var value json.RawMessage
+	for dec.More() {
+		start := dec.InputOffset()
+		key, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		if err := dec.Decode(&value); err != nil {
+			return nil, err
+		}
+		if _, changed := changes[key.(string)]; changed {
+			continue
+		}
+		field := bytes.TrimPrefix(body[start:dec.InputOffset()], []byte(","))
+		if len(out) > 1 {
+			out = append(out, ',')
+		}
+		out = append(out, field...)
+	}
+	for _, key := range slices.Sorted(maps.Keys(changes)) {
+		replacement := changes[key]
+		if replacement == nil {
+			continue
+		}
+		if len(out) > 1 {
+			out = append(out, ',')
+		}
+		out = append(out, `"`+key+`":`...)
+		out = append(out, replacement...)
+	}
+	return append(out, '}'), nil
+}
+
+func shapeNativeAnthropic(body []byte) ([]byte, error) {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(body, &root); err != nil {
+		return nil, err
+	}
+	changes := make(map[string][]byte)
+	for _, key := range []string{"temperature", "top_p", "top_k"} {
+		if _, exists := root[key]; exists {
+			changes[key] = nil
+		}
+	}
+	var thinking map[string]json.RawMessage
+	if raw := root["thinking"]; raw != nil && json.Unmarshal(raw, &thinking) == nil && thinking["budget_tokens"] != nil {
+		var budget int
+		if err := json.Unmarshal(thinking["budget_tokens"], &budget); err != nil || budget < 1024 || budget > maxProtocolThinkingBudget {
+			return nil, fmt.Errorf("invalid thinking budget_tokens")
+		}
+		adaptive, err := patchAnthropicFields(raw, map[string][]byte{"budget_tokens": nil, "type": []byte(`"adaptive"`)})
+		if err != nil {
+			return nil, err
+		}
+		changes["thinking"] = adaptive
+		config := root["output_config"]
+		if config == nil {
+			config = []byte(`{}`)
+		}
+		var output map[string]json.RawMessage
+		if err := json.Unmarshal(config, &output); err != nil {
+			return nil, err
+		}
+		if _, exists := output["effort"]; !exists {
+			effort, _ := json.Marshal(thinkingBudgetLevel(budget))
+			changes["output_config"], err = patchAnthropicFields(config, map[string][]byte{"effort": effort})
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if len(changes) == 0 {
+		return body, nil
+	}
+	return patchAnthropicFields(body, changes)
 }
 
 func applyProtocolThinking(target clientFormat, cr *canonReq, model string, body, geminiConfig map[string]any) error {
@@ -151,6 +244,17 @@ func applyProtocolThinking(target clientFormat, cr *canonReq, model string, body
 		case FormatGemini:
 			if cr.ReasoningEffort != "" {
 				return unsupported("simultaneous fixed budget and reasoning effort on Gemini")
+			}
+			if strings.HasPrefix(name, "gemini-4-") {
+				level := thinkingBudgetLevel(budget)
+				if !slices.Contains(geminiThinkingLevels(name), level) {
+					return unsupported("fixed thinking budget on this Gemini model")
+				}
+				if budget <= 0 || budget > maxProtocolThinkingBudget {
+					return fmt.Errorf("thinking budget is outside the target model range")
+				}
+				geminiConfig["thinkingConfig"] = map[string]any{"thinkingLevel": level}
+				return nil
 			}
 			max, min := 24576, 0
 			if strings.HasPrefix(name, "gemini-2.5-pro") {
@@ -165,6 +269,21 @@ func applyProtocolThinking(target clientFormat, cr *canonReq, model string, body
 			}
 			geminiConfig["thinkingConfig"] = map[string]any{"thinkingBudget": budget}
 		case FormatAnthropic:
+			if anthropicRejectsSampling(name) {
+				if budget <= 0 || budget > maxProtocolThinkingBudget {
+					return fmt.Errorf("thinking budget is outside the target model range")
+				}
+				body["thinking"] = map[string]any{"type": "adaptive"}
+				config := object(body["output_config"])
+				if config == nil {
+					config = make(map[string]any)
+					body["output_config"] = config
+				}
+				if _, exists := config["effort"]; !exists {
+					config["effort"] = thinkingBudgetLevel(budget)
+				}
+				return nil
+			}
 			if !supportsAnthropicFixedBudget(name) {
 				return unsupported("fixed thinking budget on this Anthropic model")
 			}
@@ -186,11 +305,7 @@ func applyProtocolThinking(target clientFormat, cr *canonReq, model string, body
 			}
 			geminiConfig["thinkingConfig"] = map[string]any{"thinkingBudget": 0}
 		} else if cr.ReasoningEffort != "" {
-			allowed := false
-			for _, level := range geminiThinkingLevels(name) {
-				allowed = allowed || level == cr.ReasoningEffort
-			}
-			if !allowed {
+			if !slices.Contains(geminiThinkingLevels(name), cr.ReasoningEffort) {
 				return unsupported("this reasoning effort on the Gemini model")
 			}
 			geminiConfig["thinkingConfig"] = map[string]any{"thinkingLevel": cr.ReasoningEffort}
@@ -228,6 +343,8 @@ func geminiThinkingLevels(model string) []string {
 		{"gemini-3.1-flash-lite-image", []string{"minimal", "high"}},
 		{"gemini-3.8-flash", []string{"low", "medium", "high"}},
 		{"gemini-4-argon", []string{"low", "medium", "high"}},
+		{"gemini-4-carbon", []string{"low", "medium", "high"}},
+		{"gemini-4-neon", []string{"low", "medium", "high"}},
 		{"gemini-3.6-flash", []string{"minimal", "low", "medium", "high"}},
 		{"gemini-3.5-flash-lite", []string{"minimal", "low", "medium", "high"}},
 		{"gemini-3.1-flash-lite", []string{"minimal", "low", "medium", "high"}},
@@ -243,6 +360,16 @@ func geminiThinkingLevels(model string) []string {
 func supportsAnthropicFixedBudget(model string) bool {
 	for _, prefix := range []string{"claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5", "claude-sonnet-4-20", "claude-opus-4-20", "claude-3-7-sonnet"} {
 		if model == prefix || strings.HasPrefix(model, prefix+"-") || strings.HasPrefix(model, prefix) && strings.HasSuffix(prefix, "-20") {
+			return true
+		}
+	}
+	return false
+}
+
+func anthropicRejectsSampling(model string) bool {
+	model = protocolModelName(model)
+	for _, p := range []string{"claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5.6", "claude-sonnet-5.6", "claude-opus-4-7", "claude-opus-4-8"} {
+		if model == p || strings.HasPrefix(model, p+"-") || strings.HasPrefix(model, p+".") {
 			return true
 		}
 	}

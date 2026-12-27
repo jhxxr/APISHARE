@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -83,6 +84,54 @@ func TestDashboardAggregatesUsageCacheAndRankings(t *testing.T) {
 	}
 }
 
+func TestDashboardCacheBreakdown(t *testing.T) {
+	modelOverviewTestDB(t)
+	now := time.Date(2026, 10, 20, 12, 30, 0, 0, beijingLocation)
+	insert := func(client, model, up string, status int, at time.Time, usage string) {
+		t.Helper()
+		if _, err := db.Exec(`INSERT INTO call_logs(client_id,model,upstream_name,status,created_at,billing_json) VALUES(?,?,?,?,?,?)`, client, model, up, status, at.Format(time.RFC3339), `{"usage":`+usage+`}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load := func() []dashboardCacheEntry {
+		t.Helper()
+		data, err := buildDashboard(context.Background(), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data.CacheBreakdown
+	}
+	insert("a", "m", "up", 200, now, `{"cache_read":50,"input":30}`)
+	insert("a", "m", "up", 201, now, `{"cache_write":20}`)
+	insert("a", "m", "up", 500, now, `{"input":1000}`)
+	insert("a", "m", "up", 200, now.Add(-24*time.Hour), `{"input":1000}`)
+	insert("a", "m", "backup", 200, now, `{"input":90}`)
+	insert("a", "other", "up", 200, now, `{"cache_read":80}`)
+	insert("", "m", "up", 200, now, `{"cache_write":70}`)
+	insert("zero", "m", "up", 200, now, `{}`)
+	want := []dashboardCacheEntry{
+		{Client: "a", Model: "m", Upstream: "up", Calls: 2, Read: 50, Input: 30, Write: 20, Ratio: 50},
+		{Client: "a", Model: "m", Upstream: "backup", Calls: 1, Input: 90},
+		{Client: "a", Model: "other", Upstream: "up", Calls: 1, Read: 80, Ratio: 100},
+		{Client: "unknown", Model: "m", Upstream: "up", Calls: 1, Write: 70},
+	}
+	got := load()
+	if len(got) != len(want) {
+		t.Fatalf("breakdown = %+v", got)
+	}
+	for i, e := range want {
+		if got[i] != e {
+			t.Errorf("row %d = %+v, want %+v", i, got[i], e)
+		}
+	}
+	for i := 1; i <= 20; i++ {
+		insert(fmt.Sprint(i), "m", "up", 200, now, fmt.Sprintf(`{"input":%d}`, i))
+	}
+	if got := load(); len(got) != 20 || got[0] != want[0] || got[19].Input != 5 {
+		t.Fatalf("top 20 = %+v", got)
+	}
+}
+
 func TestDashboardEndpointAuthAndShape(t *testing.T) {
 	r := testProxyAdminRouter(t)
 	if got := proxyAdminRequest(r, "GET", "dashboard", "", false); got.Code != 401 {
@@ -96,7 +145,7 @@ func TestDashboardEndpointAuthAndShape(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil {
 		t.Fatal(err)
 	}
-	if len(data.Trend.Labels) != 24 || data.Rankings.Keys == nil || data.Rankings.Models == nil || data.Rankings.Upstreams == nil {
+	if data.CacheBreakdown == nil || len(data.CacheBreakdown) != 0 || len(data.Trend.Labels) != 24 || data.Rankings.Keys == nil || data.Rankings.Models == nil || data.Rankings.Upstreams == nil {
 		t.Fatalf("empty dashboard = %+v", data)
 	}
 }

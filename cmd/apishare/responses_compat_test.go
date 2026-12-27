@@ -12,7 +12,7 @@ func TestResponsesCustomAliasesKeepDeclaredOwnership(t *testing.T) {
 		"apply_patch":     {Type: "custom", Name: "apply_patch"},
 		"functions__wait": {Type: "function", Namespace: "functions", Name: "wait"},
 	}
-	block := responseBlock{Kind: "tool", Call: canonCall{"call_patch", "functions__apply_patch", `{"input":"patch"}`}}
+	block := responseBlock{Kind: "tool", Call: canonCall{ID: "call_patch", Name: "functions__apply_patch", Arguments: `{"input":"patch"}`}}
 	restored := restoreResponseTool(block, tools)
 	if restored.ToolType != "custom" || restored.Call.Name != "apply_patch" || restored.Namespace != "" {
 		t.Fatalf("custom alias was not restored: %+v", restored)
