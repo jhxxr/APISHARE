@@ -74,9 +74,7 @@ async function loadClientStats() {
 
 async function showClientLogs(id) {
   await loadClientOptions();
-  for (const field of ["logSearch", "logStatusFilter", "logKeyFilter", "logIPFilter", "logUpstreamFilter", "logModelFilter", "logClientVersionFilter"]) $(field).value = "";
-  logFeatures.clear();
-  document.querySelectorAll("[data-log-feature]").forEach((button) => button.setAttribute("aria-pressed", "false"));
+  resetLogFilters(false);
   $("logClientFilter").value = id;
   $("logStart").value = clientStatsCache?.start ? logInputTime(new Date(clientStatsCache.start)) : "";
   $("logEnd").value = clientStatsCache?.end ? logInputTime(new Date(clientStatsCache.end)) : "";

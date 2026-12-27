@@ -50,7 +50,11 @@
 .dash-kpi-spark svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .dash-kpi[data-kpi="cost"] .dash-kpi-spark,
 .dash-kpi[data-kpi="requests"] .dash-kpi-spark { color: var(--green); }
-.dash-kpi[data-kpi="success"] .dash-kpi-spark { color: var(--accent); opacity: .85; }
+.dash-kpi[data-kpi="success"] .dash-kpi-spark { color: var(--accent); opacity: .85; top: 86px; height: 24px; }
+.dash-window { margin-top: 12px; color: var(--muted); font-size: 11px; line-height: 1.65; white-space: pre-line; font-variant-numeric: tabular-nums; }
+.dash-window-note { margin: -4px 0 0; color: var(--muted); font-size: 11px; line-height: 1.7; }
+.dash-failures { min-height: 32px; white-space: normal; text-align: left; font-size: 12px; }
+#investigationBack { margin: 0 0 12px; min-height: 36px; }
 
 .dash-health { padding-bottom: 12px; }
 .dash-health-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px 16px; margin-top: 17px; }

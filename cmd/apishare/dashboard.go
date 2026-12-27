@@ -30,12 +30,29 @@ type dashboardHealth struct {
 	P50MS     int64   `json:"p50_ms"`
 }
 
+// The log API uses inclusive seconds, while the aggregate excludes end.Unix().
+type dashboardRequestWindow struct {
+	Start     string `json:"start"`
+	End       string `json:"end"`
+	Calls     int64  `json:"calls"`
+	Successes int64  `json:"successes"`
+}
+
+func requestWindowForLogs(start, end time.Time, totals dashboardWindow) dashboardRequestWindow {
+	return dashboardRequestWindow{
+		Start: start.Format(time.RFC3339), End: end.Add(-time.Second).Format(time.RFC3339),
+		Calls: totals.Calls, Successes: totals.Successes,
+	}
+}
+
 type dashboardKPI struct {
-	RPM      dashboardMetric `json:"rpm"`
-	Cost     dashboardMetric `json:"cost"`
-	Requests dashboardMetric `json:"requests"`
-	Success  dashboardMetric `json:"success"`
-	Health   dashboardHealth `json:"health"`
+	SuccessWindow dashboardRequestWindow `json:"success_window"`
+	ErrorWindow   dashboardRequestWindow `json:"error_window"`
+	RPM           dashboardMetric        `json:"rpm"`
+	Cost          dashboardMetric        `json:"cost"`
+	Requests      dashboardMetric        `json:"requests"`
+	Success       dashboardMetric        `json:"success"`
+	Health        dashboardHealth        `json:"health"`
 }
 
 type dashboardTrend struct {
@@ -108,7 +125,7 @@ const dashboardCachedCost = "CASE WHEN status BETWEEN 200 AND 299 AND json_valid
 
 func queryDashboardWindow(ctx context.Context, start, end time.Time) (dashboardWindow, error) {
 	var item dashboardWindow
-	err := db.QueryRowContext(ctx, `SELECT COUNT(*),
+	err := roDB().QueryRowContext(ctx, `SELECT COUNT(*),
 		COALESCE(SUM(CASE WHEN status BETWEEN 200 AND 299 THEN 1 ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN status BETWEEN 200 AND 299 THEN cost_usd ELSE 0 END),0)
 		FROM call_logs WHERE unixepoch(created_at)>=? AND unixepoch(created_at)<?`,
@@ -119,7 +136,7 @@ func queryDashboardWindow(ctx context.Context, start, end time.Time) (dashboardW
 func queryDashboardP50(ctx context.Context, start, end time.Time) (int64, error) {
 	const durationExpr = "CASE WHEN duration_ms>0 THEN duration_ms ELSE latency_ms END"
 	var count int64
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM call_logs
+	if err := roDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM call_logs
 		WHERE unixepoch(created_at)>=? AND unixepoch(created_at)<? AND status BETWEEN 200 AND 299 AND `+durationExpr+`>0`,
 		start.Unix(), end.Unix()).Scan(&count); err != nil {
 		return 0, err
@@ -128,7 +145,7 @@ func queryDashboardP50(ctx context.Context, start, end time.Time) (int64, error)
 		return 0, nil
 	}
 	var p50 int64
-	err := db.QueryRowContext(ctx, `SELECT `+durationExpr+` FROM call_logs
+	err := roDB().QueryRowContext(ctx, `SELECT `+durationExpr+` FROM call_logs
 		WHERE unixepoch(created_at)>=? AND unixepoch(created_at)<? AND status BETWEEN 200 AND 299 AND `+durationExpr+`>0
 		ORDER BY 1 LIMIT 1 OFFSET ?`, start.Unix(), end.Unix(), count/2).Scan(&p50)
 	return p50, err
@@ -208,7 +225,7 @@ func queryDashboardBuckets(ctx context.Context, start time.Time, hours int) (*da
 		bucket.labels[i] = start.Add(time.Duration(i) * time.Hour).Format("15:04")
 	}
 	end := start.Add(time.Duration(hours) * time.Hour)
-	rows, err := db.QueryContext(ctx, `SELECT CAST(unixepoch(created_at)/3600 AS INTEGER) h,
+	rows, err := roDB().QueryContext(ctx, `SELECT CAST(unixepoch(created_at)/3600 AS INTEGER) h,
 		COUNT(*),
 		COALESCE(SUM(CASE WHEN status BETWEEN 200 AND 299 THEN 1 ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN status BETWEEN 200 AND 299 THEN cost_usd ELSE 0 END),0),
@@ -280,7 +297,7 @@ func dashboardRankKey(id int64, name string) string {
 }
 
 func queryDashboardRanking(ctx context.Context, def dashboardRankDef, currentStart, previousStart, now time.Time, bucket *dashboardBucket, hours int) ([]dashboardRankEntry, error) {
-	rows, err := db.QueryContext(ctx, `SELECT `+def.idExpr+` AS id, `+def.nameExpr+` AS name,
+	rows, err := roDB().QueryContext(ctx, `SELECT `+def.idExpr+` AS id, `+def.nameExpr+` AS name,
 		COALESCE(SUM(CASE WHEN unixepoch(l.created_at)>=? THEN 1 ELSE 0 END),0) calls_cur,
 		COALESCE(SUM(CASE WHEN unixepoch(l.created_at)>=? AND l.status BETWEEN 200 AND 299 THEN l.cost_usd ELSE 0 END),0) cost_cur,
 		COALESCE(SUM(CASE WHEN unixepoch(l.created_at)<? THEN 1 ELSE 0 END),0) calls_prev,
@@ -313,7 +330,7 @@ func queryDashboardRanking(ctx context.Context, def dashboardRankDef, currentSta
 		return nil, err
 	}
 
-	rows, err = db.QueryContext(ctx, `SELECT `+def.idExpr+` AS id, `+def.nameExpr+` AS name,
+	rows, err = roDB().QueryContext(ctx, `SELECT `+def.idExpr+` AS id, `+def.nameExpr+` AS name,
 		CAST(unixepoch(l.created_at)/3600 AS INTEGER) h, COUNT(*),
 		COALESCE(SUM(CASE WHEN l.status BETWEEN 200 AND 299 THEN l.cost_usd ELSE 0 END),0)
 		FROM `+def.fromExpr+` WHERE unixepoch(l.created_at)>=? AND unixepoch(l.created_at)<? GROUP BY 1,2,3`,
@@ -404,48 +421,66 @@ func buildDashboard(ctx context.Context, now time.Time) (*dashboardData, error) 
 	prev24h := last24h.Add(-24 * time.Hour)
 	lastHour := now.Add(-time.Hour)
 
-	today, err := queryDashboardWindow(ctx, todayStart, now)
-	if err != nil {
-		return nil, err
-	}
-	yesterday, err := queryDashboardWindow(ctx, yesterdayStart, yesterdayStart.Add(elapsed))
-	if err != nil {
-		return nil, err
-	}
-	recent24, err := queryDashboardWindow(ctx, last24h, now)
-	if err != nil {
-		return nil, err
-	}
-	previous24, err := queryDashboardWindow(ctx, prev24h, last24h)
-	if err != nil {
-		return nil, err
-	}
-	// A five-minute window keeps the live RPM readable instead of flipping
-	// between 0 and 1 on every refresh.
 	const rpmWindow = 5 * time.Minute
-	recentRPM, err := queryDashboardWindow(ctx, now.Add(-rpmWindow), now)
-	if err != nil {
-		return nil, err
+	minStart := prev24h
+	if yesterdayStart.Before(minStart) {
+		minStart = yesterdayStart
 	}
-	previousRPM, err := queryDashboardWindow(ctx, now.Add(-2*rpmWindow), now.Add(-rpmWindow))
-	if err != nil {
+	nowUnix := now.Unix()
+	todayUnix := todayStart.Unix()
+	yestStartUnix, yestEndUnix := yesterdayStart.Unix(), yesterdayStart.Add(elapsed).Unix()
+	last24Unix, prev24Unix := last24h.Unix(), prev24h.Unix()
+	rpm1Unix, rpm2Unix := now.Add(-rpmWindow).Unix(), now.Add(-2*rpmWindow).Unix()
+	lastHourUnix := lastHour.Unix()
+	lastMinUnix := now.Add(-time.Minute).Unix()
+
+	var today, yesterday, recent24, previous24, recentRPM, previousRPM, lastHourStats dashboardWindow
+	var tpm int64
+	if err := roDB().QueryRowContext(ctx, `SELECT
+		COALESCE(SUM(CASE WHEN ts>=? THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ts>=? AND ok THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ts>=? AND ok THEN cost_usd ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ts>=? AND ts<? THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ts>=? AND ts<? AND ok THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ts>=? AND ts<? AND ok THEN cost_usd ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ts>=? THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ts>=? AND ok THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ts>=? AND ok THEN cost_usd ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ts>=? AND ts<? THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ts>=? AND ts<? AND ok THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ts>=? AND ts<? AND ok THEN cost_usd ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ts>=? THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ts>=? AND ts<? THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ts>=? THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ts>=? AND ok THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(CASE WHEN ts>=? AND ok THEN prompt_tokens+completion_tokens ELSE 0 END),0)
+		FROM (
+			SELECT unixepoch(created_at) AS ts, (status BETWEEN 200 AND 299) AS ok, cost_usd, prompt_tokens, completion_tokens
+			FROM call_logs WHERE unixepoch(created_at)>=? AND unixepoch(created_at)<?
+		)`,
+		todayUnix, todayUnix, todayUnix,
+		yestStartUnix, yestEndUnix, yestStartUnix, yestEndUnix, yestStartUnix, yestEndUnix,
+		last24Unix, last24Unix, last24Unix,
+		prev24Unix, last24Unix, prev24Unix, last24Unix, prev24Unix, last24Unix,
+		rpm1Unix, rpm2Unix, rpm1Unix,
+		lastHourUnix, lastHourUnix,
+		lastMinUnix,
+		minStart.Unix(), nowUnix,
+	).Scan(
+		&today.Calls, &today.Successes, &today.CostUSD,
+		&yesterday.Calls, &yesterday.Successes, &yesterday.CostUSD,
+		&recent24.Calls, &recent24.Successes, &recent24.CostUSD,
+		&previous24.Calls, &previous24.Successes, &previous24.CostUSD,
+		&recentRPM.Calls, &previousRPM.Calls,
+		&lastHourStats.Calls, &lastHourStats.Successes,
+		&tpm,
+	); err != nil {
 		return nil, err
 	}
 	rpmValue := float64(recentRPM.Calls) / rpmWindow.Minutes()
 	previousRPMValue := float64(previousRPM.Calls) / rpmWindow.Minutes()
-	lastHourStats, err := queryDashboardWindow(ctx, lastHour, now)
-	if err != nil {
-		return nil, err
-	}
 	p50, err := queryDashboardP50(ctx, lastHour, now)
 	if err != nil {
-		return nil, err
-	}
-
-	var tpm int64
-	if err := db.QueryRowContext(ctx, `SELECT COALESCE(SUM(prompt_tokens+completion_tokens),0) FROM call_logs
-		WHERE unixepoch(created_at)>=? AND unixepoch(created_at)<? AND status BETWEEN 200 AND 299`,
-		now.Add(-time.Minute).Unix(), now.Unix()).Scan(&tpm); err != nil {
 		return nil, err
 	}
 
@@ -498,6 +533,8 @@ func buildDashboard(ctx context.Context, now time.Time) (*dashboardData, error) 
 		CacheBreakdown: breakdown,
 		GeneratedAt:    now.Format(time.RFC3339),
 		KPI: dashboardKPI{
+			SuccessWindow: requestWindowForLogs(last24h, now, recent24),
+			ErrorWindow:   requestWindowForLogs(lastHour, now, lastHourStats),
 			RPM: dashboardMetric{
 				Value:  rpmValue,
 				Change: percentChange(rpmValue, previousRPMValue),

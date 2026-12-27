@@ -293,7 +293,7 @@ func buildPublicOverview(now time.Time, interval string) (*PublicOverview, error
 		result.Daily[i].Date = date
 		dayIndex[date] = i
 	}
-	tx, err := db.Begin()
+	tx, err := roDB().Begin()
 	if err != nil {
 		return nil, err
 	}

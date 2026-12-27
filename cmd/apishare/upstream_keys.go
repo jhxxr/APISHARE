@@ -4,13 +4,13 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -36,10 +36,14 @@ type upstreamCredentialView struct {
 	Healthy        bool   `json:"healthy"`
 	Fails          int    `json:"fails"`
 	CooldownUntil  string `json:"cooldown_until,omitempty"`
+	ActiveRequests int64  `json:"active_requests"`
+	EWMALatencyMS  int64  `json:"ewma_latency_ms,omitempty"`
+	HalfOpen       bool   `json:"half_open,omitempty"`
 }
 
 func (up *Upstream) credentialViews() []upstreamCredentialView {
 	out := make([]upstreamCredentialView, 0, len(up.APIKeys))
+	nowUnix := time.Now().Unix()
 	for _, key := range up.APIKeys {
 		selected := up.withAPIKey(key)
 		state := selected.keyHealth()
@@ -47,8 +51,13 @@ func (up *Upstream) credentialViews() []upstreamCredentialView {
 		if limit := selected.openCodeRateLimit(); limit != nil && limit.until.After(until) {
 			until = limit.until
 		}
-		view := upstreamCredentialView{ID: key.ID, Name: key.Name, KeyMasked: maskKey(key.APIKey), ProxyID: key.ProxyID,
-			MaxConcurrency: key.MaxConcurrency, Disabled: key.Disabled, Healthy: !key.Disabled && selected.credentialAvailable(""), Fails: selected.relayFailures()}
+		healthy := !key.Disabled && selected.credentialAvailable("")
+		view := upstreamCredentialView{
+			ID: key.ID, Name: key.Name, KeyMasked: maskKey(key.APIKey), ProxyID: key.ProxyID,
+			MaxConcurrency: key.MaxConcurrency, Disabled: key.Disabled, Healthy: healthy, Fails: selected.relayFailures(),
+			ActiveRequests: selected.schedulerInFlight(), EWMALatencyMS: selected.schedulerEWMALatencyMS(nowUnix),
+			HalfOpen: healthy && selected.credentialHalfOpen(),
+		}
 		if !up.CooldownDisabled && time.Now().Before(until) {
 			view.CooldownUntil = until.UTC().Format(time.RFC3339)
 		}
@@ -168,16 +177,36 @@ type credentialHealth struct {
 	failures int
 	until    time.Time
 	failedAt time.Time
+	cooledAt time.Time
 }
+
+var upstreamKeyHealthCount atomic.Int64
 
 var upstreamKeyHealth = struct {
 	sync.Mutex
 	entries map[credentialHealthKey]credentialHealth
 }{entries: make(map[credentialHealthKey]credentialHealth)}
 
+func computeCredentialConnectionHash(typ, baseURL, keyID, secret string) [32]byte {
+	h := sha256.New()
+	var lenBuf [8]byte
+	for _, field := range [4]string{typ, baseURL, keyID, secret} {
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(field)))
+		_, _ = h.Write(lenBuf[:])
+		_, _ = io.WriteString(h, field)
+	}
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum
+}
+
 func (up *Upstream) credentialHealthKey() credentialHealthKey {
-	data, _ := json.Marshal([]any{up.Type, up.BaseURL, up.selectedKeyID, up.APIKey})
-	return credentialHealthKey{db, up.ID, sha256.Sum256(data)}
+	if cfg := up.config; cfg != nil && cfg.keyType == up.Type && cfg.keyBaseURL == up.BaseURL {
+		if entry, ok := cfg.keyHashes[up.selectedKeyID]; ok && entry.secret == up.APIKey {
+			return credentialHealthKey{db, up.ID, entry.hash}
+		}
+	}
+	return credentialHealthKey{db, up.ID, computeCredentialConnectionHash(up.Type, up.BaseURL, up.selectedKeyID, up.APIKey)}
 }
 
 func (up *Upstream) keyHealth() credentialHealth {
@@ -186,12 +215,16 @@ func (up *Upstream) keyHealth() credentialHealth {
 	return upstreamKeyHealth.entries[up.credentialHealthKey()]
 }
 
-func (up *Upstream) markRelayFailure(status int, retryAfter time.Time) {
+func (up *Upstream) markRelayFailure(status int, retryAfter time.Time, startedAt ...time.Time) {
 	if up == nil || up.CooldownDisabled {
 		return
 	}
+	var started time.Time
+	if len(startedAt) > 0 {
+		started = startedAt[0]
+	}
 	if up.selectedKeyID == "" {
-		healthMarkFailureForUpstream(up, up.ID, retryAfter)
+		healthMarkFailureAt(up, up.ID, retryAfter, started)
 		return
 	}
 	now := time.Now()
@@ -199,6 +232,19 @@ func (up *Upstream) markRelayFailure(status int, retryAfter time.Time) {
 	defer upstreamKeyHealth.Unlock()
 	key := up.credentialHealthKey()
 	state := upstreamKeyHealth.entries[key]
+	// Cohort protection: failures from requests started before or at the instant
+	// cooldown began must not compound backoff straight to the maximum cap.
+	if !started.IsZero() && !state.cooledAt.IsZero() && !started.After(state.cooledAt) && now.Before(state.until) {
+		if retryAfter.After(state.until) {
+			state.until = retryAfter
+		}
+		if now.After(state.failedAt) {
+			state.failedAt = now
+		}
+		upstreamKeyHealth.entries[key] = state
+		upstreamKeyHealthCount.Store(int64(len(upstreamKeyHealth.entries)))
+		return
+	}
 	state.failures++
 	// A failed pooled credential cools immediately by default so other sessions
 	// do not keep hitting the same rejected key while failover is in progress.
@@ -210,8 +256,10 @@ func (up *Upstream) markRelayFailure(status int, retryAfter time.Time) {
 		if until.After(state.until) {
 			state.until = until
 		}
+		state.cooledAt = now
 	} else if !retryAfter.IsZero() && retryAfter.After(state.until) {
 		state.until = retryAfter
+		state.cooledAt = now
 	}
 	state.failedAt = now
 	upstreamKeyHealth.entries[key] = state
@@ -220,11 +268,12 @@ func (up *Upstream) markRelayFailure(status int, retryAfter time.Time) {
 			delete(upstreamKeyHealth.entries, previous)
 		}
 	}
+	upstreamKeyHealthCount.Store(int64(len(upstreamKeyHealth.entries)))
 }
 
 func (up *Upstream) markRelaySuccess(startedAt ...time.Time) {
 	if up.selectedKeyID == "" {
-		healthMarkSuccess(up.ID)
+		healthMarkSuccessAt(up.ID, startedAt...)
 		return
 	}
 	upstreamKeyHealth.Lock()
@@ -233,6 +282,7 @@ func (up *Upstream) markRelaySuccess(startedAt ...time.Time) {
 		return
 	}
 	delete(upstreamKeyHealth.entries, up.credentialHealthKey())
+	upstreamKeyHealthCount.Store(int64(len(upstreamKeyHealth.entries)))
 	upstreamKeyHealth.Unlock()
 }
 
@@ -252,54 +302,120 @@ func (up *Upstream) triedKey() string {
 }
 
 func keyAffinityGet(skey string, upstreamID int64) string {
+	if skey == "" || db == nil {
+		return ""
+	}
+	nowUnix := time.Now().Unix()
+	lookup := keyAffinityLookup{skey: skey, upstreamID: upstreamID}
+
+	affinityStoreCache.Lock()
+	defer affinityStoreCache.Unlock()
+	syncAffinityCacheLocked()
+
+	if entry, ok := affinityStoreCache.keys[lookup]; ok {
+		if entry.notFound || nowUnix >= entry.memExp {
+			return ""
+		}
+		return entry.credentialID
+	}
+
 	var id string
-	_ = db.QueryRow(`SELECT credential_id FROM upstream_key_affinity WHERE skey=? AND upstream_id=? AND expires_at>?`,
-		skey, upstreamID, time.Now().Unix()).Scan(&id)
+	var exp int64
+	err := db.QueryRow(`SELECT credential_id, expires_at FROM upstream_key_affinity WHERE skey=? AND upstream_id=? AND expires_at>?`,
+		skey, upstreamID, nowUnix).Scan(&id, &exp)
+	if len(affinityStoreCache.keys) >= maxCachedAffinityEntries {
+		clear(affinityStoreCache.keys)
+	}
+	if err != nil || id == "" {
+		affinityStoreCache.keys[lookup] = cachedKeyAffinity{notFound: true}
+		return ""
+	}
+	affinityStoreCache.keys[lookup] = cachedKeyAffinity{credentialID: id, memExp: exp, dbExp: exp}
 	return id
 }
 
 func keyAffinitySet(skey string, up *Upstream) {
-	if skey == "" || up.selectedKeyID == "" {
+	if skey == "" || up == nil || up.selectedKeyID == "" || db == nil {
 		return
 	}
-	_, _ = db.Exec(`INSERT INTO upstream_key_affinity(skey,upstream_id,credential_id,expires_at) VALUES(?,?,?,?)
+	ttl := affinityTTL()
+	now := time.Now()
+	nowUnix := now.Unix()
+	exp := now.Add(ttl).Unix()
+	slideStep := affinitySlideThreshold(ttl)
+	lookup := keyAffinityLookup{skey: skey, upstreamID: up.ID}
+
+	affinityStoreCache.Lock()
+	defer affinityStoreCache.Unlock()
+	syncAffinityCacheLocked()
+
+	if entry, ok := affinityStoreCache.keys[lookup]; ok && !entry.notFound && entry.credentialID == up.selectedKeyID && entry.dbExp > nowUnix && exp-entry.dbExp < slideStep {
+		entry.memExp = exp
+		affinityStoreCache.keys[lookup] = entry
+		return
+	}
+	if err := execAffinityDBLocked(`INSERT INTO upstream_key_affinity(skey,upstream_id,credential_id,expires_at) VALUES(?,?,?,?)
 		ON CONFLICT(skey,upstream_id) DO UPDATE SET credential_id=excluded.credential_id,expires_at=excluded.expires_at`,
-		skey, up.ID, up.selectedKeyID, time.Now().Add(affinityTTL()).Unix())
+		skey, up.ID, up.selectedKeyID, exp); err == nil {
+		if len(affinityStoreCache.keys) >= maxCachedAffinityEntries {
+			clear(affinityStoreCache.keys)
+		}
+		affinityStoreCache.keys[lookup] = cachedKeyAffinity{credentialID: up.selectedKeyID, memExp: exp, dbExp: exp}
+	}
 }
 
 func (up *Upstream) selectAPIKey(skey, model string, tried map[string]bool) *Upstream {
+	selected, _ := up.selectAPIKeyWithAffinity(skey, model, tried)
+	return selected
+}
+
+func (up *Upstream) selectAPIKeyWithAffinity(skey, model string, tried map[string]bool) (*Upstream, bool) {
 	if !up.pooledKeys() {
-		return up
+		return up, false
 	}
 	preferred := ""
 	if skey != "" {
 		preferred = keyAffinityGet(skey, up.ID)
 	}
+	preserveAffinity := false
 	var choices []*Upstream
+	var probingChoices []*Upstream
+	mappedModel := up.mapModel(model)
 	for _, key := range up.APIKeys {
+		if key.Disabled {
+			continue
+		}
 		selected := up.withAPIKey(key)
-		if key.Disabled || tried[selected.triedKey()] || !selected.credentialAvailable(up.mapModel(model)) || selected.keyAtCapacity() {
+		if tried[selected.triedKey()] || !selected.credentialAvailable(mappedModel) {
+			continue
+		}
+		if selected.keyAtCapacity() {
+			if key.ID == preferred {
+				preserveAffinity = true
+			}
 			continue
 		}
 		if key.ID == preferred {
 			keyAffinitySet(skey, selected)
-			return selected
+			return selected, false
+		}
+		if selected.credentialHalfOpen() && selected.schedulerInFlight() >= 1 {
+			probingChoices = append(probingChoices, selected)
+			continue
 		}
 		choices = append(choices, selected)
 	}
 	if len(choices) == 0 {
-		return nil
+		choices = probingChoices
 	}
-	index := rand.Intn(len(choices))
-	if skey != "" {
-		// Concurrent first requests for the same conversation must agree even
-		// before either request has committed its persistent binding.
-		hash := sha256.Sum256([]byte(fmt.Sprintf("%d:%s", up.ID, skey)))
-		index = int(binary.BigEndian.Uint64(hash[:8]) % uint64(len(choices)))
+	if len(choices) == 0 {
+		return nil, preserveAffinity
 	}
-	selected := choices[index]
-	keyAffinitySet(skey, selected)
-	return selected
+	selected := selectWeightedCredential(up.ID, skey, choices)
+	if !preserveAffinity {
+		keyAffinitySet(skey, selected)
+	}
+	return selected, preserveAffinity
 }
 
 // Both levels of affinity are scoped by the gateway key. Exhaust credentials
@@ -307,13 +423,19 @@ func (up *Upstream) selectAPIKey(skey, model string, tried map[string]bool) *Ups
 // retry budget. Every selected copy carries the matching secret and egress.
 func pickSessionUpstream(format clientFormat, model, skey string, tried map[int64]bool, triedKeys map[string]bool, nativeOnly bool, request *canonReq) (*Upstream, error) {
 	capacity := false
+	preserveSupplierAffinity := false
 	for {
 		var up *Upstream
 		if skey != "" {
 			if id, ok := affinityGet(skey); ok && !tried[id] {
 				if candidate, err := cachedRoutingUpstream(id); err == nil && candidate.Enabled && candidate.Weight > 0 &&
-					candidate.servesModel(model) && candidate.availableForRelay(model) && !candidate.concurrencyAtCapacity(model) && (!nativeOnly || supportsNativeEndpoint(candidate, format)) {
-					up = candidate
+					candidate.servesModel(model) && candidate.availableForRelay(model) && (!nativeOnly || supportsNativeEndpoint(candidate, format)) {
+					if candidate.concurrencyAtCapacity(model) {
+						capacity = true
+						preserveSupplierAffinity = true
+					} else {
+						up = candidate
+					}
 				}
 			}
 		}
@@ -327,7 +449,7 @@ func pickSessionUpstream(format clientFormat, model, skey string, tried map[int6
 				return nil, err
 			}
 		}
-		selected := up.selectAPIKey(skey, model, triedKeys)
+		selected, _ := up.selectAPIKeyWithAffinity(skey, model, triedKeys)
 		if selected == nil {
 			capacity = capacity || up.concurrencyAtCapacity(model)
 			tried[up.ID] = true
@@ -338,7 +460,7 @@ func pickSessionUpstream(format clientFormat, model, skey string, tried map[int6
 		} else {
 			tried[up.ID] = true
 		}
-		if skey != "" {
+		if skey != "" && !preserveSupplierAffinity {
 			affinitySet(skey, selected.ID)
 		}
 		return selected, nil

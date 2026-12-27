@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -35,6 +36,9 @@ func mergeAnthropicBetaHeaders(headers http.Header, values ...string) {
 }
 
 func ensureAnthropicThinkingDisplayBeta(headers http.Header, body []byte) {
+	if !bytes.Contains(body, []byte("updates")) || !bytes.Contains(body, []byte("thinking")) {
+		return
+	}
 	var request struct {
 		Thinking struct {
 			Display string `json:"display"`

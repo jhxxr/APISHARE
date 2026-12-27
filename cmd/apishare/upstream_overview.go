@@ -85,7 +85,7 @@ func buildUpstreamOverview(ctx context.Context, now time.Time) (*upstreamOvervie
 		result.Upstreams[i] = upstreamOverviewItem{UpstreamID: u.ID, Health: make([]upstreamHealthBucket, 20)}
 		byID[u.ID] = &result.Upstreams[i]
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := roDB().BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}

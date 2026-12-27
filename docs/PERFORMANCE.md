@@ -1,6 +1,6 @@
 # 性能优化经验与基准
 
-基础整理：2026-10-23；本页最后增量更新：2026-11-19。以下结论结合 Go、Caddy、Envoy、SQLite 的一手资料和本仓库实测；外部项目的性能数字不作为 API Share 的收益承诺。
+本页始于 2026-10-23，最后更新于 2026-12-26。最新的读写并发、请求转发基准与调度规则见[性能优化与上游调度升级](CHANGES_2026-12-26.md)。以下结论结合 Go、Caddy、Envoy、SQLite 的一手资料和本仓库实测，外部项目的性能数字不作为 API Share 的收益承诺。
 
 ## 网上经验与本项目的落点
 
@@ -10,7 +10,7 @@
 | 减少分配可降低 GC 开销；`GOGC` / `GOMEMLIMIT` 调节的是 CPU 与内存的权衡 | [S2] GC Guide | 先减少每条 SSE 事件的重复工作，再根据部署负载调整 GC 参数。本轮没有改变 GC 配置。 |
 | 复用 `http.Client` 和 `Transport`，连接池容量与并发上限是不同概念 | [S3] Go `net/http` | 当前已有共享 Transport、代理 Transport 缓存及每主机空闲连接配置；后续结合连接复用率、握手次数和上游限制调整。 |
 | SSE 应及时刷新；慢客户端需要背压和有界缓冲 | [S4] Caddy Reverse Proxy、[S5] Envoy Flow Control | 保留逐帧写入与 Flush、正文大小限制和取消传播。避免使用无界队列提前读完整个上游流；部署压测也要覆盖外层代理。 |
-| WAL 支持读写并发，但仍只有一个写者；连接池过小会让请求等待 | [S6] SQLite WAL、[S7] Go Database Connections | 当前单连接同时承担读取和写入。下一步先测 `DB.Stats()` 的 `WaitCount` / `WaitDuration`，再评估独立读连接池；计费和配额事务需要继续保持原子性。 |
+| WAL 支持读写并发，但仍只有一个写者。连接池过小会让请求等待 | [S6] SQLite WAL、[S7] Go Database Connections | 主连接负责写入和计费事务，独立只读池承接统计等查询。读池初始化失败时回退到主连接。 |
 | PGO 依赖具有代表性的 CPU profile | [S8] Go PGO | 等实际网关流量的热点稳定后，再评估 PGO。单个无网络微基准不足以代表生产负载。 |
 | Go 1.26.2 的 `encoding/json/v2` 仍属于实验接口 | [S9] Go 1.26.2 `encoding/json/v2` | 本轮继续使用现有标准库接口，复用解码结果；更换 JSON 实现需要单独验证数字精度、未知字段、错误处理和协议兼容性。 |
 | Responses WebSocket 使用长连接和响应续接，适合多轮工具任务 | [S10] OpenAI WebSocket Mode、[S11] Codex Configuration Reference | 已接入 `GET /v1/responses`，覆盖原生 WS 上游及 CLIProxyAPI 账号池；真实 Codex 工具回路已确认连接复用和增量续接。 |
@@ -86,7 +86,7 @@ Responses 原生聚合 1,024 个增量的本机基准，同一 Windows/amd64 Go 
 
 1. **部署环境的 WebSocket 对比。** 接入和本地回路验证已完成；继续用实际原生上游、同一任务及相同账号，对比 HTTP 与 WS 的首事件延迟、请求字节数和总耗时。
 2. **原生流热路径的剩余 JSON 解码与 map 分配。** 增量文本追加缓冲已完成。对原生 Responses 与其他聚合/透传事件，需先按真实 profile 细化可跳过的解码，再保持 usage、首 token、终止校验、工具识别和重试边界不变。
-3. **数据库连接等待。** 在真实鉴权、日志、仪表盘和计费混合负载下测量连接等待，再决定是否拆分读写连接。增加连接数本身不能消除 SQLite 的单写者限制。
+3. **数据库连接等待。** 在真实鉴权、日志、仪表盘和计费混合负载下，分别测量主连接和只读池的 `DB.Stats()` 中的 `WaitCount` 与 `WaitDuration`，结合内存占用评估读池大小。增加连接数本身不能消除 SQLite 的单写者限制。
 4. **部署环境下的延迟和内存。** 覆盖并发长流、慢下游、取消、重试和外层代理，记录首 token、P95/P99、CPU、存活堆、goroutine 与连接复用率。使用代表性的生产 CPU profile 再评估 PGO。
 
 ## Codex WebSocket 实现与验证

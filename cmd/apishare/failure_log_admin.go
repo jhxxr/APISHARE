@@ -21,17 +21,37 @@ func registerFailureLogAdminRoutes(auth *gin.RouterGroup) {
 		if limit <= 0 || limit > 200 {
 			limit = 50
 		}
+		filter, err := parseFailureFilter(c.Request.URL.Query())
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
 		// Reading keeps working after recording is disabled, so browse the
 		// directory even when there is no live write target.
 		store := failureLogStoreForReading()
-		items, total := store.list(offset, limit)
+		var page failureLogPage
+		if filter == (failureFilter{}) {
+			// Preserve the original cheap page-only path for existing clients.
+			page.Items, page.Total = store.list(offset, limit)
+			page.Stored, page.Matched, page.Offset = page.Total, page.Total, offset
+		} else {
+			page, err = store.query(c.Request.Context(), filter, offset, limit)
+			if errors.Is(err, os.ErrNotExist) {
+				c.JSON(http.StatusNotFound, gin.H{"error": "分组样本已被清理，请返回分组刷新"})
+				return
+			}
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "无法读取失败记录"})
+				return
+			}
+		}
 		settings := readFailureLogSettings()
 		c.Header("Cache-Control", "no-store")
-		c.JSON(http.StatusOK, gin.H{
-			"items": items, "total": total,
-			"enabled":  settings.Enabled && store != nil,
-			"settings": failureLogSettingsView(settings, store != nil),
-		})
+		c.JSON(http.StatusOK, struct {
+			failureLogPage
+			Enabled  bool  `json:"enabled"`
+			Settings gin.H `json:"settings"`
+		}{page, settings.Enabled && store != nil, failureLogSettingsView(settings, store != nil)})
 	})
 
 	auth.GET("/failure-logs/settings", func(c *gin.Context) {

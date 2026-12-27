@@ -99,6 +99,7 @@ function adminLogs(log) {
     compactUpstreamNumber: String, fmtUSD: () => "$0.00", applyLogColumns() {},
   });
   const source = read("cmd/apishare/web/logs.js");
+  vm.runInContext(source.slice(0, source.indexOf("let visibleLogColumns")), context);
   vm.runInContext(source.slice(source.indexOf("function logAgentPurgeLabel("), source.indexOf("function applyLogColumns(")), context);
   vm.runInContext("renderLogs()", context);
   return body.innerHTML;

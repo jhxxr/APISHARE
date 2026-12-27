@@ -10,16 +10,26 @@ import (
 
 const routingSnapshotTTL = 30 * time.Second
 
+type credentialCachedHash struct {
+	secret string
+	hash   [32]byte
+}
+
 type upstreamConfig struct {
 	modelsRaw, mapRaw, headersRaw string
+	keyType, keyBaseURL           string
 	models                        map[string]bool
 	modelMap                      map[string]string
 	headerRules                   []headerRule
 	headerError                   error
+	keyHashes                     map[string]credentialCachedHash
 }
 
 func compileUpstreamConfig(up *Upstream) {
-	config := &upstreamConfig{modelsRaw: up.Models, mapRaw: up.ModelMap, headersRaw: up.HeaderOverrides}
+	config := &upstreamConfig{
+		modelsRaw: up.Models, mapRaw: up.ModelMap, headersRaw: up.HeaderOverrides,
+		keyType: up.Type, keyBaseURL: up.BaseURL,
+	}
 	if strings.TrimSpace(up.Models) != "" {
 		config.models = make(map[string]bool)
 		for _, model := range strings.Split(up.Models, ",") {
@@ -28,6 +38,15 @@ func compileUpstreamConfig(up *Upstream) {
 	}
 	config.modelMap, _ = parseModelMap(up.ModelMap)
 	config.headerRules, config.headerError = parseHeaderOverrides(up.HeaderOverrides)
+	if len(up.APIKeys) > 0 {
+		config.keyHashes = make(map[string]credentialCachedHash, len(up.APIKeys))
+		for _, key := range up.APIKeys {
+			config.keyHashes[key.ID] = credentialCachedHash{
+				secret: key.APIKey,
+				hash:   computeCredentialConnectionHash(up.Type, up.BaseURL, key.ID, key.APIKey),
+			}
+		}
+	}
 	up.config = config
 }
 

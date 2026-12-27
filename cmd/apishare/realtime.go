@@ -185,16 +185,19 @@ func realtimeWebSocket(c *gin.Context) {
 		dialCtx, cancel := context.WithTimeout(c.Request.Context(), relayNetwork.DialTimeout)
 		start := time.Now()
 		info.startedAt = start
+		finishTelemetry := beginUpstreamTelemetry(up)
 		var resp *http.Response
 		upstream, resp, err = websocket.Dial(dialCtx, endpoint, &websocket.DialOptions{HTTPClient: client, HTTPHeader: headers})
 		cancel()
 		info.LatencyMS = time.Since(start).Milliseconds()
 		info.DurationMS = info.LatencyMS
 		if err == nil {
+			finishTelemetry(info.LatencyMS, true)
 			up.markRelaySuccess(start)
 			affinitySet(skey, up.ID)
 			break
 		}
+		finishTelemetry(info.LatencyMS, false)
 		if c.Request.Context().Err() != nil {
 			return
 		}
@@ -218,7 +221,7 @@ func realtimeWebSocket(c *gin.Context) {
 		if resp != nil {
 			retryAt = retryAfterHeader(resp.Header)
 		}
-		up.markRelayFailure(info.Status, retryAt)
+		up.markRelayFailure(info.Status, retryAt, start)
 	}
 	if upstream == nil {
 		errJSON(c, http.StatusBadGateway, "no available Realtime upstream or WebSocket handshake failed")

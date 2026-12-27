@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -162,6 +163,10 @@ var failureLogCode = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,80}$`)
 type failureLogFile struct {
 	name string
 	size int64
+
+	// Files are immutable. Lazily cache only list metadata until eviction.
+	mu     sync.Mutex
+	record *failureLogRecord
 }
 
 type failureLogStore struct {
@@ -170,7 +175,7 @@ type failureLogStore struct {
 	entryBytes  int
 	fullContent bool
 	mu          sync.Mutex
-	files       []failureLogFile // Oldest first; one writer per directory.
+	files       []*failureLogFile // Oldest first; one writer per directory.
 	used        int64
 }
 
@@ -200,7 +205,7 @@ func openFailureLogStore(dir string, maxBytes int64, entryBytes int) (*failureLo
 		if err != nil {
 			return nil, err
 		}
-		s.files = append(s.files, failureLogFile{entry.Name(), info.Size()})
+		s.files = append(s.files, &failureLogFile{name: entry.Name(), size: info.Size()})
 		s.used += info.Size()
 	}
 	if err := s.makeRoom(0); err != nil {
@@ -215,6 +220,7 @@ func (s *failureLogStore) makeRoom(size int64) error {
 		if err := os.Remove(filepath.Join(s.dir, oldest.name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		s.files[0] = nil
 		s.files = s.files[1:]
 		s.used -= oldest.size
 	}
@@ -226,6 +232,9 @@ func (s *failureLogStore) write(entry failureLogEntry) error {
 	if err != nil {
 		return err
 	}
+	// Use the serialized projection so a truncated record and its list row
+	// agree. If indexing fails, keep the file and retry when queried.
+	record, _ := decodeFailureMetadata(data)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	size := int64(len(data))
@@ -249,7 +258,10 @@ func (s *failureLogStore) write(entry failureLogEntry) error {
 	if err := os.Rename(file.Name(), filepath.Join(s.dir, name)); err != nil {
 		return err
 	}
-	s.files = append(s.files, failureLogFile{name, size})
+	if record != nil {
+		record.Name = name
+	}
+	s.files = append(s.files, &failureLogFile{name: name, size: size, record: record})
 	s.used += size
 	return nil
 }
@@ -264,9 +276,11 @@ type failureLogRecord struct {
 	Status    int       `json:"gateway_status"`
 	Model     string    `json:"model"`
 	Route     string    `json:"route"`
+	ChannelID int64     `json:"channel_id,omitempty"`
 	Channel   string    `json:"channel"`
 	Kind      string    `json:"failure_kind"`
 	Summary   string    `json:"summary"`
+	Count     int       `json:"count,omitempty"`
 }
 
 // list returns records newest first. Entries that can no longer be read (for
@@ -277,29 +291,15 @@ func (s *failureLogStore) list(offset, limit int) ([]failureLogRecord, int) {
 		return []failureLogRecord{}, 0
 	}
 	s.mu.Lock()
-	files := make([]failureLogFile, len(s.files))
-	copy(files, s.files)
+	total := len(s.files)
+	end := total - min(max(0, offset), total)
+	files := slices.Clone(s.files[max(0, end-limit):end])
 	s.mu.Unlock()
-	total := len(files)
-	if offset < 0 {
-		offset = 0
-	}
-	if offset > total {
-		offset = total
-	}
-	ordered := make([]failureLogFile, 0, limit)
-	for i := total - 1 - offset; i >= 0 && len(ordered) < limit; i-- {
-		ordered = append(ordered, files[i])
-	}
-	records := make([]failureLogRecord, 0, len(ordered))
-	for _, file := range ordered {
-		entry, err := s.entry(file.name)
-		if err != nil {
-			continue
+	records := make([]failureLogRecord, 0, len(files))
+	for i := len(files) - 1; i >= 0; i-- {
+		if row, err := files[i].metadata(s.dir); err == nil {
+			records = append(records, *row)
 		}
-		records = append(records, failureLogRecord{Name: file.name, Size: file.size, Time: entry.Time, RequestID: entry.RequestID,
-			Duration: entry.Duration, Status: entry.Status, Model: entry.Request.Model, Route: entry.Request.Route,
-			Channel: entry.Upstream.Channel, Kind: entry.Upstream.Kind, Summary: entry.Upstream.Summary})
 	}
 	return records, total
 }
@@ -339,7 +339,7 @@ func (s *failureLogStore) remove(name string) error {
 		return err
 	}
 	s.used -= s.files[index].size
-	s.files = append(s.files[:index], s.files[index+1:]...)
+	s.files = slices.Delete(s.files, index, index+1)
 	return nil
 }
 

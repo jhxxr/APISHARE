@@ -173,6 +173,7 @@ func audioHTTPHandler(c *gin.Context) {
 	skey := scopedSessionKey(ak.ID, sessionKeyFromCanon(task.endpoint, c.Request.Header, &canonReq{Model: request.model}))
 	var info relayInfo
 	var lastErr error
+	capacityReroutes := 0
 	for attempt := 0; attempt <= getSettings().Retry; attempt++ {
 		up, err := pickSessionUpstream(FormatOpenAIChat, request.model, skey, tried, triedKeys, true, nil)
 		if err != nil {
@@ -218,9 +219,20 @@ func audioHTTPHandler(c *gin.Context) {
 		}
 		release, admissionErr := up.acquireConcurrency()
 		if admissionErr != nil {
+			if up.selectedKeyID != "" {
+				triedKeys[up.triedKey()] = true
+			} else {
+				tried[up.ID] = true
+			}
 			lastErr = admissionErr
+			if capacityReroutes < maxLocalCapacityReroutes {
+				capacityReroutes++
+				attempt--
+			}
 			continue
 		}
+		capacityReroutes = 0
+		finishTelemetry := beginUpstreamTelemetry(up)
 		start := time.Now()
 		info = relayInfo{UpstreamID: up.ID, UpstreamName: up.Name, UpstreamModel: upstreamModel, startedAt: start, requestRedaction: &receipt}
 		requestCtx, cancel := context.WithCancel(req.Context())
@@ -228,6 +240,7 @@ func audioHTTPHandler(c *gin.Context) {
 		lastErr = err
 		info.LatencyMS = time.Since(start).Milliseconds()
 		if err != nil {
+			finishTelemetry(info.LatencyMS, false)
 			cancel()
 			info.DurationMS = info.elapsedMS()
 			release()
@@ -236,7 +249,7 @@ func audioHTTPHandler(c *gin.Context) {
 				insertFailureLog(ak, info, task, http.StatusBadGateway, "client disconnected")
 				return
 			}
-			up.markRelayFailure(0, time.Time{})
+			up.markRelayFailure(0, time.Time{}, start)
 			continue
 		}
 		if relayNetwork.BodyIdleTimeout > 0 {
@@ -247,6 +260,7 @@ func audioHTTPHandler(c *gin.Context) {
 		retryable := isRetryableStatus(resp.StatusCode) || (up.ProxyID != 0 && resp.StatusCode == http.StatusProxyAuthRequired)
 		redirect := resp.StatusCode >= 300 && resp.StatusCode < 400
 		if retryable || redirect {
+			finishTelemetry(info.LatencyMS, false)
 			if failureLogsEnabled() && resp.StatusCode != http.StatusProxyAuthRequired {
 				_, info.failureReply = readFailureReply(resp.Body, 0, cancel)
 				info.failureSecrets = upstreamFailureSecrets(up, req)
@@ -256,7 +270,7 @@ func audioHTTPHandler(c *gin.Context) {
 			info.DurationMS = info.elapsedMS()
 			release()
 			if retryable {
-				up.markRelayFailure(resp.StatusCode, retryAfterHeader(resp.Header))
+				up.markRelayFailure(resp.StatusCode, retryAfterHeader(resp.Header), start)
 			}
 			continue
 		}
@@ -269,6 +283,7 @@ func audioHTTPHandler(c *gin.Context) {
 			resp.Body = capture
 		}
 		err = copyAudioResponse(c, resp, &info)
+		finishTelemetry(info.LatencyMS, err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300)
 		if capture != nil {
 			info.failureReply = capture.reply
 			info.failureReply.truncated = info.failureReply.truncated || err != nil

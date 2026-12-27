@@ -1,7 +1,7 @@
 /* Request records: server-wide filters, configurable columns and detail drawer. */
 const logColumnDefinitions = [
-  ["time", "时间", 100], ["model", "模型", 170], ["upstream", "上游", 155], ["key", "密钥", 115], ["ip", "请求 IP", 135], ["client", "客户端", 160],
-  ["tokens", "Tokens", 135], ["performance", "性能", 145], ["cost", "费用", 100], ["status", "状态", 65],
+  ["time", "时间", 100], ["status", "状态", 96], ["model", "模型", 170], ["performance", "耗时 / 首 Token", 145], ["cost", "费用", 110],
+  ["upstream", "上游", 155], ["key", "密钥", 115], ["ip", "请求 IP", 135], ["client", "客户端", 160], ["tokens", "Tokens", 135],
 ];
 let visibleLogColumns = new Set(logColumnDefinitions.map(([id]) => id));
 try {
@@ -14,14 +14,22 @@ try {
 } catch { /* Ignore a stale or malformed display preference. */ }
 let logPeriod = "today", logSearchTimer = null, logAbortController = null, ipStatsTimer = null, ipStatsAbortController = null;
 const logFeatures = new Set();
+const logFilterFields = [
+  ["q", "logSearch", "搜索"], ["status", "logStatusFilter", "状态"], ["key_id", "logKeyFilter", "密钥"],
+  ["ip", "logIPFilter", "IP"], ["upstream_id", "logUpstreamFilter", "上游"], ["model", "logModelFilter", "模型"],
+  ["client_id", "logClientFilter", "客户端"], ["client_version", "logClientVersionFilter", "版本"],
+];
+let logTraceID = "";
 let logDetailRecord = null, logDetailTab = "overview";
 
-function logDateISO(value, end = false) {
+function logDateISO(value, end = false, exact = logPeriod === "exact") {
   if (!value) return "";
-  return value.slice(0, 16) + (end ? ":59+08:00" : ":00+08:00");
+  const seconds = exact ? (value.slice(16, 19) || ":00") : end ? ":59" : ":00";
+  return value.slice(0, 16) + seconds + "+08:00";
 }
-function logInputTime(date) { return fmtTime(date.toISOString()).slice(0, 16).replace(" ", "T"); }
+function logInputTime(date, exact = false) { return fmtTime(date.toISOString()).slice(0, exact ? 19 : 16).replace(" ", "T"); }
 function updateLogPeriods() {
+  for (const id of ["logStart", "logEnd"]) $(id).step = logPeriod === "exact" ? "1" : "60";
   document.querySelectorAll("[data-log-period]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.logPeriod === logPeriod)));
 }
 function setLogPeriod(period, reload = true) {
@@ -54,20 +62,22 @@ function shiftLogPeriod(direction) {
     $("logStart").value = first.toISOString().slice(0, 10) + "T00:00";
     $("logEnd").value = last.toISOString().slice(0, 10) + "T23:59";
   } else {
-    const duration = end.getTime() - start.getTime() + 60000;
-    $("logStart").value = logInputTime(new Date(start.getTime() + duration * direction));
-    $("logEnd").value = logInputTime(new Date(end.getTime() + duration * direction));
+    const exact = logPeriod === "exact";
+    const duration = end.getTime() - start.getTime() + (exact ? 1000 : 60000);
+    $("logStart").value = logInputTime(new Date(start.getTime() + duration * direction), exact);
+    $("logEnd").value = logInputTime(new Date(end.getTime() + duration * direction), exact);
   }
   updateLogPeriods(); loadLogs(1);
 }
-function changeLogDates() { logPeriod = "custom"; updateLogPeriods(); loadLogs(1); }
+function changeLogDates() { if (logPeriod !== "exact") logPeriod = "custom"; updateLogPeriods(); loadLogs(1); }
 function logQueryParams(page = 1) {
   const params = new URLSearchParams({page: String(Math.max(1, page)), size: $("logPageSize").value});
   const start = logDateISO($("logStart").value), end = logDateISO($("logEnd").value, true);
   if (start && end && new Date(start) > new Date(end)) throw new Error("开始时间不能晚于结束时间");
   if (start) params.set("start", start);
   if (end) params.set("end", end);
-  for (const [field, id] of [["q", "logSearch"], ["status", "logStatusFilter"], ["key_id", "logKeyFilter"], ["ip", "logIPFilter"], ["upstream_id", "logUpstreamFilter"], ["model", "logModelFilter"], ["client_id", "logClientFilter"], ["client_version", "logClientVersionFilter"]]) {
+  if (logTraceID) params.set("trace_id", logTraceID);
+  for (const [field, id] of logFilterFields) {
     const value = $(id).value.trim(); if (value) params.set(field, value);
   }
   if (logFeatures.size) params.set("features", [...logFeatures].join(","));
@@ -75,6 +85,7 @@ function logQueryParams(page = 1) {
 }
 async function loadLogs(page = 1) {
   clearTimeout(logSearchTimer);
+  syncLogFilters();
   if (page === 1 && $("logIPStatsPanel") && !$("logIPStatsPanel").classList.contains("hidden")) loadIPStats();
   let params;
   try { params = logQueryParams(page); }
@@ -121,9 +132,39 @@ async function refreshLogs() {
   setBusy($("logRefreshButton"), true, "刷新中…");
   try { await loadLogs(logsPage); } finally { setBusy($("logRefreshButton"), false); }
 }
+function syncLogFilters() {
+  document.querySelectorAll("[data-log-feature]").forEach((button) => {
+    const feature = button.dataset.logFeature;
+    button.setAttribute("aria-pressed", String(feature === "failed" ? $("logStatusFilter").value === "failed" : logFeatures.has(feature)));
+  });
+  const active = $("logActiveFilters");
+  active.replaceChildren();
+  function chip(label, clear) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label + " ×";
+    button.setAttribute("aria-label", "清除" + label);
+    button.onclick = () => { clear(); loadLogs(1); };
+    active.append(button);
+  }
+  for (const [, id, label] of logFilterFields) {
+    const field = $(id);
+    if (field.value.trim()) chip(label + " · " + (field.selectedOptions?.[0]?.textContent || field.value), () => { field.value = ""; });
+  }
+  if (logTraceID) chip("请求编号 · " + logTraceID, () => { logTraceID = ""; });
+  if (logPeriod === "exact") {
+    const time = document.createElement("span");
+    time.textContent = "北京时间 " + [$("logStart").value, $("logEnd").value].map((v) => v ? logDateISO(v).slice(0, 19).replace("T", " ") : "不限").join(" 至 ");
+    active.prepend(time);
+  }
+  active.classList.toggle("hidden", !active.childElementCount);
+}
 function toggleLogFeature(feature) {
-  if (logFeatures.has(feature)) logFeatures.delete(feature); else logFeatures.add(feature);
-  document.querySelectorAll("[data-log-feature]").forEach((button) => button.setAttribute("aria-pressed", String(logFeatures.has(button.dataset.logFeature))));
+  if (feature === "failed") {
+    const status = $("logStatusFilter");
+    status.value = status.value === "failed" ? "" : "failed";
+  } else if (logFeatures.has(feature)) logFeatures.delete(feature);
+  else logFeatures.add(feature);
   loadLogs(1);
 }
 function populateLogFilterOptions() {
@@ -141,11 +182,69 @@ function toggleLogFilters() {
   panel.classList.toggle("hidden", !opening); $("logFilterButton").setAttribute("aria-expanded", String(opening));
   if (opening) $("logStatusFilter").focus();
 }
-function resetLogFilters() {
-  for (const id of ["logSearch", "logStatusFilter", "logKeyFilter", "logIPFilter", "logUpstreamFilter", "logModelFilter", "logClientFilter", "logClientVersionFilter"]) $(id).value = "";
+function resetLogFilters(reload = true) {
+  for (const [, id] of logFilterFields) $(id).value = "";
   logFeatures.clear();
-  document.querySelectorAll("[data-log-feature]").forEach((button) => button.setAttribute("aria-pressed", "false"));
-  loadLogs(1);
+  logTraceID = "";
+  if (reload) loadLogs(1);
+}
+
+function rememberLogView() {
+  const fields = ["logStart", "logEnd", "logPageSize", ...logFilterFields.map(([, id]) => id)];
+  const values = fields.map((id) => [id, $(id).value]);
+  const features = [...logFeatures], period = logPeriod, trace = logTraceID, page = logsPage;
+  const detailID = logDetailRecord?.id, detailTab = logDetailTab, scroll = $("logDetailBody").scrollTop;
+  const expanded = $("logFilterButton").getAttribute("aria-expanded") === "true";
+  const showIP = !$("logIPStatsPanel").classList.contains("hidden");
+  const left = $("logsTable").parentElement.scrollLeft;
+  return async (visible = true) => {
+    for (const [id, value] of values) $(id).value = value;
+    logFeatures.clear();
+    features.forEach((feature) => logFeatures.add(feature));
+    logPeriod = period;
+    logTraceID = trace;
+    updateLogPeriods();
+    $("logAdvancedFilters").classList.toggle("hidden", !expanded);
+    $("logFilterButton").setAttribute("aria-expanded", String(expanded));
+    $("logIPStatsPanel").classList.toggle("hidden", !showIP);
+    $("logIPStatsButton").setAttribute("aria-expanded", String(showIP));
+    logsPage = page;
+    if (!visible) return;
+    await loadLogs(page);
+    $("logsTable").parentElement.scrollLeft = left;
+    if (detailID && activeTab === "logs") {
+      openLogDetails(detailID);
+      if (logDetailRecord && detailTab !== "overview") setLogDetailTab(detailTab);
+      $("logDetailBody").scrollTop = scroll;
+    }
+  };
+}
+
+function openRelatedLogs({start, end, model, upstream, status, id, trace}) {
+  return investigate("logs", () => {
+    const restore = rememberLogView();
+    resetLogFilters(false);
+    populateLogFilterOptions();
+    $("logModelFilter").value = model || "";
+    $("logStatusFilter").value = status || "";
+    $("logSearch").value = id ? "#" + id : "";
+    logTraceID = trace || "";
+    if (upstream) {
+      const select = $("logUpstreamFilter");
+      if (!upsCache.some((item) => item.id === upstream)) select.add(new Option("上游 #" + upstream, String(upstream)));
+      select.value = String(upstream);
+    }
+    logPeriod = start || end ? "exact" : "custom";
+    updateLogPeriods();
+    $("logStart").value = start ? logInputTime(new Date(start), true) : "";
+    $("logEnd").value = end ? logInputTime(new Date(end), true) : "";
+    $("logAdvancedFilters").classList.add("hidden");
+    $("logFilterButton").setAttribute("aria-expanded", "false");
+    $("logIPStatsPanel").classList.add("hidden");
+    $("logIPStatsButton").setAttribute("aria-expanded", "false");
+    logsPage = 1;
+    return () => restore(false);
+  });
 }
 function filterLogsByIP(ip, keyId = "") {
   closeLogDetails();
@@ -254,7 +353,21 @@ function renderLogs() {
       : '<button class="log-cell-button muted" ' + open + '>—</button>';
     const purge = log.billing?.agent_purge;
     const purgeBadge = purge ? '<small class="log-purge-status" title="' + esc(purge.name || purge.persona) + '">' + esc(logAgentPurgeLabel(log)) + '</small>' : '';
-    return '<tr class="' + (failed ? 'log-failed-row' : '') + '"><td data-log-column="time"><button class="log-cell-button log-time" ' + open + ' title="' + esc(fmtTime(log.created_at)) + '">' + esc(logTimeLabel(log.created_at)) + '</button><small>' + esc(fmtTime(log.created_at).slice(5, 10)) + '</small></td><td data-log-column="model"><button class="log-cell-button log-model" ' + open + ' title="' + esc(log.model) + '">' + modelIcon(log.model) + '<span>' + esc(log.model || "未识别模型") + '</span>' + '</button>' + purgeBadge + '</td><td data-log-column="upstream"><button class="log-cell-button log-upstream" ' + open + ' title="' + esc(log.upstream_name || "未分配上游") + '">' + esc(log.upstream_name || "未分配上游") + '</button><small class="log-endpoint" title="' + esc(log.endpoint) + '">' + esc(log.endpoint || '—') + '</small></td><td data-log-column="key"><button class="log-cell-button" ' + open + ' title="' + esc(log.key_name) + '">' + esc(log.key_name || '—') + '</button></td><td data-log-column="ip">' + ipCell + '</td><td data-log-column="client"><button class="log-cell-button" ' + open + ' title="' + esc(log.client?.user_agent || logClientLabel(log)) + '">' + esc(logClientLabel(log)) + '</button><small class="log-client-note">' + esc(logClientNote(log)) + '</small></td><td data-log-column="tokens"><button class="log-cell-button log-token-count" ' + open + ' title="输入 / 输出 Tokens">↑' + compactUpstreamNumber(log.prompt_tokens) + ' ↓' + compactUpstreamNumber(log.completion_tokens) + '</button>' + cache + (usage?.reasoning ? '<small class="log-reasoning">推理 ' + compactUpstreamNumber(usage.reasoning) + '</small>' : '') + '</td><td data-log-column="performance"><button class="log-cell-button log-performance" ' + open + ' title="总耗时 / 首 Token 延迟">' + (performance.total ? fmtDuration(performance.total) : '—') + '<span> / ' + (performance.first ? fmtDuration(performance.first) : '—') + '</span></button><small>' + (performance.tps ? performance.tps + ' TPS' : '暂无速度数据') + '</small></td><td data-log-column="cost"><button class="log-cell-button log-cost" ' + open + '>' + fmtUSD(log.cost_usd) + '</button>' + (log.billing?.usage?.estimated_input || log.billing?.usage?.estimated_output ? '<small class="log-estimate">含估算用量</small>' : '') + '</td><td data-log-column="status"><button class="log-status-button" ' + open + ' aria-label="请求 #' + log.id + ' 详情，状态 ' + Number(log.status) + '"><span class="badge ' + (failed ? 'error' : 'on') + '">' + Number(log.status) + '</span></button></td></tr>';
+    const cells = {
+      time: '<button class="log-cell-button log-time" ' + open + ' title="' + esc(fmtTime(log.created_at)) + '">' + esc(logTimeLabel(log.created_at)) + '</button><small>' + esc(fmtTime(log.created_at).slice(5, 10)) + '</small>',
+      model: '<button class="log-cell-button log-model" ' + open + ' title="' + esc(log.model) + '">' + modelIcon(log.model) + '<span>' + esc(log.model || "未识别模型") + '</span></button>' + purgeBadge,
+      upstream: '<button class="log-cell-button log-upstream" ' + open + ' title="' + esc(log.upstream_name || "未分配上游") + '">' + esc(log.upstream_name || "未分配上游") + '</button><small class="log-endpoint" title="' + esc(log.endpoint) + '">' + esc(log.endpoint || '—') + '</small>',
+      key: '<button class="log-cell-button" ' + open + ' title="' + esc(log.key_name) + '">' + esc(log.key_name || '—') + '</button>',
+      ip: ipCell,
+      client: '<button class="log-cell-button" ' + open + ' title="' + esc(log.client?.user_agent || logClientLabel(log)) + '">' + esc(logClientLabel(log)) + '</button><small class="log-client-note">' + esc(logClientNote(log)) + '</small>',
+      tokens: '<button class="log-cell-button log-token-count" ' + open + ' title="输入 / 输出 Tokens">↑' + compactUpstreamNumber(log.prompt_tokens) + ' ↓' + compactUpstreamNumber(log.completion_tokens) + '</button>' + cache + (usage?.reasoning ? '<small class="log-reasoning">推理 ' + compactUpstreamNumber(usage.reasoning) + '</small>' : ''),
+      performance: '<button class="log-cell-button log-performance" ' + open + ' title="总耗时 / 首 Token 延迟">' + (performance.total ? fmtDuration(performance.total) : '—') + '<span> / ' + (performance.first ? fmtDuration(performance.first) : '—') + '</span></button><small>' + (performance.tps ? performance.tps + ' TPS' : '暂无速度数据') + '</small>',
+      cost: '<button class="log-cell-button log-cost" ' + open + '>' + fmtUSD(log.cost_usd) + '</button>' + (log.billing?.usage?.estimated_input || log.billing?.usage?.estimated_output ? '<small class="log-estimate">含估算用量</small>' : ''),
+      status: '<button class="log-status-button" ' + open + ' aria-label="请求 #' + log.id + ' 详情，' + (failed ? '最终失败 ' : '请求成功 ') + Number(log.status) + '"><span class="badge ' + (failed ? 'error' : 'on') + '">' + '<span class="log-status-text">' + (failed ? "失败 " : "成功 ") + '</span>' + Number(log.status) + '</span></button>',
+    };
+    return '<tr class="' + (failed ? 'log-failed-row' : '') + '">' + logColumnDefinitions.map(([id]) =>
+      '<td data-log-column="' + id + '">' + cells[id] + '</td>'
+    ).join("") + '</tr>';
   }).join("") || emptyRow(visibleLogColumns.size, "当前范围没有请求记录", "调整时间范围或筛选条件后重试。", "", "", "activity");
   $("logsTable").querySelectorAll("[data-filter-ip]").forEach((btn) => {
     btn.addEventListener("click", () => filterLogsByIP(btn.dataset.filterIp));
@@ -277,7 +390,9 @@ function toggleLogColumn(id, selected) {
 function toggleLogColumns(button) {
   const menu = $("logColumnsMenu");
   if (menu.matches(":popover-open")) { menu.hidePopover(); return; }
-  menu.innerHTML = '<strong>显示的列</strong>' + logColumnDefinitions.map(([id, label]) => '<label><input type="checkbox" ' + (visibleLogColumns.has(id) ? 'checked ' : '') + (["time", "status"].includes(id) ? 'disabled ' : '') + 'onchange="toggleLogColumn(\'' + id + '\',this.checked)"><span>' + label + '</span></label>').join("");
+  const mobile = matchMedia("(max-width: 768px)").matches;
+  const columns = mobile ? logColumnDefinitions.slice(0, 5) : logColumnDefinitions;
+  menu.innerHTML = '<strong>' + (mobile ? "手机摘要列" : "显示的列") + '</strong>' + columns.map(([id, label]) => '<label><input type="checkbox" ' + (visibleLogColumns.has(id) ? 'checked ' : '') + (["time", "status"].includes(id) ? 'disabled ' : '') + 'onchange="toggleLogColumn(\'' + id + '\',this.checked)"><span>' + label + '</span></label>').join("");
   menu.showPopover(); button.setAttribute("aria-expanded", "true");
   const rect = button.getBoundingClientRect();
   menu.style.left = Math.max(8, Math.min(innerWidth - menu.offsetWidth - 8, rect.right - menu.offsetWidth)) + "px";
@@ -321,6 +436,25 @@ function renderLogDetails() {
   $("logDetailBody").querySelectorAll("[data-filter-ip]").forEach((btn) => {
     btn.addEventListener("click", () => filterLogsByIP(btn.dataset.filterIp));
   });
+  const actions = document.createElement("div");
+  actions.className = "log-related";
+  function addAction(label, action) {
+    const button = document.createElement("button");
+    button.className = "text-btn";
+    button.textContent = label;
+    button.onclick = action;
+    actions.append(button);
+  }
+  if (log.model) addAction("查看模型来源", () => inspectModel(log.model));
+  if (log.upstream_id) addAction("查看上游", () => inspectUpstream(log.upstream_id));
+  if (!(log.status >= 200 && log.status < 300) && (log.trace_id || log.model)) {
+    addAction(log.trace_id ? "查找对应诊断" : "查找同模型诊断", () => inspectFailures(log));
+  }
+  const note = document.createElement("small");
+  note.className = "muted";
+  note.textContent = "按网关最终状态计数，上游重试不另计请求。";
+  actions.append(note);
+  $("logDetailBody").querySelector(".log-detail-status").after(actions);
   renderGatewayAccountAttempts(log);
 }
 function closeLogDetails() {
@@ -344,6 +478,7 @@ async function exportLogs() {
   finally { setBusy($("logExportButton"), false); }
 }
 function initLogs() {
+  $("logColumnHeaders").innerHTML = logColumnDefinitions.map(([id, label]) => '<th scope="col" data-log-column="' + id + '">' + label + '</th>').join("");
   setLogPeriod("today", false); applyLogColumns();
   $("logColumnsMenu").addEventListener("beforetoggle", (event) => { if (event.newState === "closed") $("logColumnsButton").setAttribute("aria-expanded", "false"); });
   $("logDetailDialog").addEventListener("cancel", (event) => { event.preventDefault(); closeLogDetails(); });

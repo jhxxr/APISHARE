@@ -19,7 +19,9 @@ import (
 var db *sql.DB
 
 func openDB(path string) error {
-	dsn := "file:" + filepathToSlash(path) + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
+	closeReadDB()
+	invalidateAllDBCaches()
+	dsn := "file:" + filepathToSlash(path) + "?" + sqliteCommonPragmas
 	d, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return err
@@ -153,6 +155,7 @@ CREATE INDEX IF NOT EXISTS idx_logs_created ON call_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_key_created ON call_logs(key_id,created_at);
 CREATE INDEX IF NOT EXISTS idx_logs_epoch ON call_logs(unixepoch(created_at));
 CREATE INDEX IF NOT EXISTS idx_logs_model_epoch ON call_logs(model,unixepoch(created_at) DESC,id DESC,status,prompt_tokens,completion_tokens);
+CREATE INDEX IF NOT EXISTS idx_logs_upstream_epoch ON call_logs(upstream_id,unixepoch(created_at) DESC,status,cost_usd,prompt_tokens,completion_tokens);
 CREATE TABLE IF NOT EXISTS api_key_model_quotas (
   key_id INTEGER NOT NULL,
   model TEXT NOT NULL,
@@ -463,6 +466,7 @@ CREATE INDEX IF NOT EXISTS idx_log_key_daily ON call_log_key_daily(key_id, day);
 	if err := disableRemovedDecisionUpstreams(); err != nil {
 		return err
 	}
+	defer invalidateAllDBCaches()
 	return migrateTimestampsToBeijing()
 }
 
@@ -476,6 +480,7 @@ type XAuthKeyUser struct {
 }
 
 type ApiKey struct {
+	compiled      *apiKeyCompiled
 	ID            int64                 `json:"id"`
 	Name          string                `json:"name"`
 	Key           string                `json:"key"`
@@ -668,53 +673,15 @@ func dbLoadXAuthUser(tx *sql.Tx, ak *ApiKey) error {
 }
 
 func dbGetKeyByKey(key string) (*ApiKey, error) {
-	tx, err := db.Begin()
+	ak, err := cachedKeyBySecret(key)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
-	row := tx.QueryRow(`SELECT id,name,key,quota_usd,used_usd,qps,concurrency,rpm,tpm,enabled,note,created_at,show_on_home,models,shared_used_usd
-		FROM api_keys WHERE key=?`, key)
-	ak := &ApiKey{}
-	var enabled, home int
-	if err := row.Scan(&ak.ID, &ak.Name, &ak.Key, &ak.QuotaUSD, &ak.UsedUSD, &ak.QPS,
-		&ak.Concurrency, &ak.RPM, &ak.TPM, &enabled, &ak.Note, &ak.CreatedAt, &home, &ak.Models, &ak.SharedUsedUSD); err != nil {
-		return nil, err
-	}
-	ak.Enabled = enabled == 1
-	ak.ShowOnHome = home == 1
-	if err := dbLoadModelQuotas(tx, ak); err != nil {
-		return nil, err
-	}
-	if err := dbLoadXAuthUser(tx, ak); err != nil {
-		return nil, err
-	}
-	return ak, tx.Commit()
+	return cloneApiKey(ak), nil
 }
 
 func dbGetKeyByID(id int64) (*ApiKey, error) {
-	tx, err := db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	row := tx.QueryRow(`SELECT id,name,key,quota_usd,used_usd,qps,concurrency,rpm,tpm,enabled,note,created_at,show_on_home,models,shared_used_usd
-		FROM api_keys WHERE id=?`, id)
-	ak := &ApiKey{}
-	var enabled, home int
-	if err := row.Scan(&ak.ID, &ak.Name, &ak.Key, &ak.QuotaUSD, &ak.UsedUSD, &ak.QPS,
-		&ak.Concurrency, &ak.RPM, &ak.TPM, &enabled, &ak.Note, &ak.CreatedAt, &home, &ak.Models, &ak.SharedUsedUSD); err != nil {
-		return nil, err
-	}
-	ak.Enabled = enabled == 1
-	ak.ShowOnHome = home == 1
-	if err := dbLoadModelQuotas(tx, ak); err != nil {
-		return nil, err
-	}
-	if err := dbLoadXAuthUser(tx, ak); err != nil {
-		return nil, err
-	}
-	return ak, tx.Commit()
+	return cachedKeyByID(id)
 }
 
 func dbListKeys() ([]ApiKey, error) {

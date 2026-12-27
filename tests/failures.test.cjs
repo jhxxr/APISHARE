@@ -91,3 +91,101 @@ test("capture setting warns that request redaction takes precedence", () => {
     assert.match($("failureLogSettingsNote").textContent, /保留安全的失败原因/);
   }
 });
+
+// Use the real list/detail transitions. A group is addressed by its newest
+// record A. Its second member B must never supply A's detail or delete action.
+function groupedFailures() {
+  const { context, $ } = setup();
+  const deleted = [], confirmations = [];
+  const A = { name: "a.json", model: "model", time: "2026-02-10T10:03:00Z" };
+  const B = { ...A, name: "b.json", time: "2026-02-10T10:01:00Z" };
+  const detail = (name) => entry({ name, request_id: "request-" + name });
+  const list = $("failureLogList");
+  list.setAttribute = () => {};
+  list.querySelector = () => null;
+  const pending = new Map();
+  Object.assign(context, {
+    URLSearchParams, AbortController,
+    document: { querySelectorAll: () => [] },
+    matchMedia: () => ({ matches: false }),
+    renderFailureControls() {},
+    failureLogSettingsFromCache() {},
+    askAction: async (options) => { confirmations.push(options); return false; },
+    api: async (path, options) => {
+      if (options?.method === "DELETE") { deleted.push(path); return {}; }
+      if (path.startsWith("api/failure-logs?")) {
+        const query = new URLSearchParams(path.split("?")[1]);
+        const items = query.has("group") ? [A, B] : [{ ...A, count: 2 }];
+        return { total: items.length, items, enabled: true, matched: 2 };
+      }
+      const name = path.split("/").pop();
+      // Ignore cancellation here to exercise the late-response guard too.
+      if (pending.has(name)) return pending.get(name);
+      return detail(name);
+    },
+  });
+  function assertShown(name) {
+    assert.equal(vm.runInContext("failureLogSelected", context), name);
+    assert.equal(vm.runInContext("failureDetailName", context), name);
+    const html = $("failureLogDetail").innerHTML;
+    assert.ok(html.includes("request-" + name));
+    assert.ok(html.includes('data-record="' + name + '" onclick="deleteFailureLog(this.dataset.record)"'));
+  }
+  return { context, $, A, B, detail, assertShown, pending, deleted, confirmations };
+}
+
+test("returning from a group restores its actual sample and binds deletion to the displayed file", async () => {
+  const { context, $, A, B, assertShown, deleted, confirmations } = groupedFailures();
+  await context.loadFailureLogs();
+  await context.openFailureLog(A.name);
+  for (const selectOther of [false, true]) {
+    await context.showFailureGroup(A.name);
+    assertShown(A.name);
+    if (selectOther) {
+      await context.openFailureLog(B.name);
+      assertShown(B.name);
+      await context.loadFailureLogs();
+      assertShown(B.name);
+    }
+    const back = context.backToFailureGroups();
+    assert.doesNotMatch($("failureLogDetail").innerHTML, /deleteFailureLog|request-b/);
+    await back;
+    assertShown(A.name);
+    assert.match($("failureLogList").innerHTML, /aria-pressed="true" data-failure="a.json"/);
+    assert.doesNotMatch($("failureLogDetail").innerHTML, /request-b/);
+  }
+  await context.deleteFailureLog(B.name);
+  assert.equal(confirmations.length, 0);
+  await context.deleteFailureLog(A.name);
+  assert.match(confirmations[0].description, /a\.json/);
+  assert.deepEqual(deleted, []);
+  context.askAction = async () => true;
+  await context.deleteFailureLog(A.name);
+  assert.deepEqual(deleted, ["api/failure-logs/a.json"]);
+});
+
+test("late details, mismatched responses and stale confirmations cannot act on the current file", async () => {
+  const { context, $, A, B, detail, assertShown, pending, deleted } = groupedFailures();
+  await context.loadFailureLogs();
+  await context.openFailureLog(A.name);
+  await context.showFailureGroup(A.name);
+  let release;
+  pending.set(B.name, new Promise((resolve) => { release = resolve; }));
+  const loadingB = context.openFailureLog(B.name);
+  assert.doesNotMatch($("failureLogDetail").innerHTML, /deleteFailureLog/);
+  await context.backToFailureGroups();
+  release(detail(B.name));
+  await loadingB;
+  assertShown(A.name);
+  let confirm;
+  context.askAction = () => new Promise((resolve) => { confirm = resolve; });
+  const deleting = context.deleteFailureLog(A.name);
+  await context.loadFailureLogs();
+  confirm(true);
+  await deleting;
+  assert.deepEqual(deleted, []);
+  pending.set(A.name, detail(B.name));
+  await context.loadFailureLogs();
+  assert.doesNotMatch($("failureLogDetail").innerHTML, /deleteFailureLog|request-b/);
+  assert.match($("failureLogDetail").innerHTML, /不一致/);
+});

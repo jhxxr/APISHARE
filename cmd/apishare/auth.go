@@ -56,13 +56,13 @@ func keyAuth() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		ak, err := dbGetKeyByKey(key)
+		ak, err := cachedKeyBySecret(key)
 		if err != nil || !ak.Enabled {
 			errJSON(c, http.StatusUnauthorized, "invalid or disabled API key")
 			c.Abort()
 			return
 		}
-		c.Set("apiKey", *ak)
+		c.Set("apiKey", ak)
 		c.Next()
 	}
 }

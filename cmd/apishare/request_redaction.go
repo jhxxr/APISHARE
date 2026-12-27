@@ -111,7 +111,101 @@ func policyConfig(policy requestRedactionPolicy) requestredact.Config {
 	}
 }
 
+var redactionRuntimeCache = struct {
+	sync.RWMutex
+	database         *sql.DB
+	settingsGen      uint64
+	userGen          uint64
+	globalLoaded     bool
+	globalPolicy     requestRedactionPolicy
+	globalErr        error
+	globalOff        *requestRedactionSnapshot
+	globalActive     *requestRedactionSnapshot
+	globalActiveErr  error
+	personalCompiled *requestredact.Compiled
+	personalCompErr  error
+	personalReady    bool
+	users            map[string]userRequestRedactionConfig
+}{}
+
+func cachedGlobalRedaction() (requestRedactionPolicy, *requestRedactionSnapshot, *requestRedactionSnapshot, error) {
+	sGen := settingsCacheGen.Load()
+	redactionRuntimeCache.RLock()
+	if redactionRuntimeCache.database == db && redactionRuntimeCache.settingsGen == sGen && redactionRuntimeCache.globalLoaded {
+		policy, offSnap, activeSnap, err := redactionRuntimeCache.globalPolicy, redactionRuntimeCache.globalOff, redactionRuntimeCache.globalActive, redactionRuntimeCache.globalErr
+		if err == nil && policy.Mode != requestredact.ModeOff && redactionRuntimeCache.globalActiveErr != nil {
+			err = redactionRuntimeCache.globalActiveErr
+		}
+		redactionRuntimeCache.RUnlock()
+		return policy, offSnap, activeSnap, err
+	}
+	redactionRuntimeCache.RUnlock()
+
+	policy, loadErr := loadRequestRedactionPolicyUncached()
+	var offSnap, activeSnap *requestRedactionSnapshot
+	var activeErr error
+	if loadErr == nil {
+		offCfg := policyConfig(policy)
+		offCfg.Mode = requestredact.ModeOff
+		offSnap = &requestRedactionSnapshot{
+			Source: "global", Revision: policy.Revision, RulesVersion: policy.RulesVersion,
+			Config: offCfg, Headers: policy.Headers,
+		}
+		if policy.Mode != requestredact.ModeOff {
+			activeSnap, activeErr = compileRedactionSnapshot("global", policy.Revision, policy.RulesVersion, policyConfig(policy), policy.Headers, policy.ChannelOverlays)
+		}
+	}
+
+	redactionRuntimeCache.Lock()
+	nowSGen := settingsCacheGen.Load()
+	if redactionRuntimeCache.database != db || redactionRuntimeCache.settingsGen != nowSGen {
+		redactionRuntimeCache.database = db
+		redactionRuntimeCache.settingsGen = nowSGen
+		redactionRuntimeCache.globalLoaded = false
+	}
+	if nowSGen == sGen {
+		redactionRuntimeCache.globalPolicy = policy
+		redactionRuntimeCache.globalErr = loadErr
+		redactionRuntimeCache.globalOff = offSnap
+		redactionRuntimeCache.globalActive = activeSnap
+		redactionRuntimeCache.globalActiveErr = activeErr
+		redactionRuntimeCache.globalLoaded = true
+	}
+	redactionRuntimeCache.Unlock()
+
+	if loadErr != nil {
+		return policy, nil, nil, loadErr
+	}
+	if policy.Mode != requestredact.ModeOff && activeErr != nil {
+		return policy, offSnap, nil, activeErr
+	}
+	return policy, offSnap, activeSnap, nil
+}
+
+func cachedPersonalRedactionCompiled() (*requestredact.Compiled, error) {
+	redactionRuntimeCache.RLock()
+	if redactionRuntimeCache.personalReady {
+		c, err := redactionRuntimeCache.personalCompiled, redactionRuntimeCache.personalCompErr
+		redactionRuntimeCache.RUnlock()
+		return c, err
+	}
+	redactionRuntimeCache.RUnlock()
+
+	compiled, err := requestredact.Compile(requestredact.PersonalConfig())
+	redactionRuntimeCache.Lock()
+	redactionRuntimeCache.personalCompiled = compiled
+	redactionRuntimeCache.personalCompErr = err
+	redactionRuntimeCache.personalReady = true
+	redactionRuntimeCache.Unlock()
+	return compiled, err
+}
+
 func loadRequestRedactionPolicy() (requestRedactionPolicy, error) {
+	policy, _, _, err := cachedGlobalRedaction()
+	return policy, err
+}
+
+func loadRequestRedactionPolicyUncached() (requestRedactionPolicy, error) {
 	policy := defaultRequestRedactionPolicy()
 	raw, err := settingsGet(requestRedactionPolicyKey)
 	if err != nil || raw == "" {
@@ -250,18 +344,43 @@ func loadUserRequestRedactionConfig(sub string) (userRequestRedactionConfig, err
 	if config.Sub == "" {
 		return config, errors.New("missing XAuth identity")
 	}
+	uGen := userConfigsCacheGen.Load()
+	redactionRuntimeCache.RLock()
+	if redactionRuntimeCache.database == db && redactionRuntimeCache.userGen == uGen && redactionRuntimeCache.users != nil {
+		if cached, ok := redactionRuntimeCache.users[config.Sub]; ok {
+			redactionRuntimeCache.RUnlock()
+			return cached, nil
+		}
+	}
+	redactionRuntimeCache.RUnlock()
+
 	var enabled int
-	err := db.QueryRow(`SELECT enabled,revision FROM user_request_redaction_configs WHERE sub=?`, config.Sub).Scan(&enabled, &config.Revision)
+	err := roDB().QueryRow(`SELECT enabled,revision FROM user_request_redaction_configs WHERE sub=?`, config.Sub).Scan(&enabled, &config.Revision)
 	if errors.Is(err, errNoRows()) {
-		return config, nil
-	}
-	if err != nil {
+		err = nil
+	} else if err != nil {
 		return config, err
+	} else {
+		if enabled != 0 && enabled != 1 {
+			return config, errors.New("invalid personal redaction setting")
+		}
+		config.Enabled = enabled == 1
 	}
-	if enabled != 0 && enabled != 1 {
-		return config, errors.New("invalid personal redaction setting")
+
+	redactionRuntimeCache.Lock()
+	nowUGen := userConfigsCacheGen.Load()
+	if redactionRuntimeCache.database != db || redactionRuntimeCache.userGen != nowUGen || redactionRuntimeCache.users == nil {
+		redactionRuntimeCache.database = db
+		redactionRuntimeCache.userGen = nowUGen
+		redactionRuntimeCache.users = make(map[string]userRequestRedactionConfig, 32)
 	}
-	config.Enabled = enabled == 1
+	if nowUGen == uGen {
+		if len(redactionRuntimeCache.users) >= 8192 {
+			clear(redactionRuntimeCache.users)
+		}
+		redactionRuntimeCache.users[config.Sub] = config
+	}
+	redactionRuntimeCache.Unlock()
 	return config, nil
 }
 
@@ -314,23 +433,23 @@ func resolveRequestRedaction(ak ApiKey, model string) (*requestRedactionSnapshot
 				Headers: requestRedactionHeaders{StripForwardingIdentity: true, ScanCustomText: true}}, nil
 		}
 		cfg := requestredact.PersonalConfig()
-		compiled, err := requestredact.Compile(cfg)
+		compiled, err := cachedPersonalRedactionCompiled()
 		if err != nil {
 			return nil, fmt.Errorf("personal redaction rules are unavailable")
 		}
 		return &requestRedactionSnapshot{Source: "user", Revision: personal.Revision, RulesVersion: "personal-builtin-v1", Config: cfg, Compiled: compiled,
 			Headers: requestRedactionHeaders{StripForwardingIdentity: true, ScanCustomText: true}}, nil
 	}
-	policy, err := loadRequestRedactionPolicy()
+	policy, offSnap, activeSnap, err := cachedGlobalRedaction()
 	if err != nil {
 		return nil, errors.New("administrator request redaction policy is unavailable")
 	}
 	if policy.Mode == requestredact.ModeOff || !requestRedactionScopeMatches(policy.Scope, ak.ID, model) {
-		cfg := policyConfig(policy)
-		cfg.Mode = requestredact.ModeOff
-		return &requestRedactionSnapshot{Source: "global", Revision: policy.Revision, RulesVersion: policy.RulesVersion, Config: cfg, Headers: policy.Headers}, nil
+		copy := *offSnap
+		return &copy, nil
 	}
-	return compileRedactionSnapshot("global", policy.Revision, policy.RulesVersion, policyConfig(policy), policy.Headers, policy.ChannelOverlays)
+	copy := *activeSnap
+	return &copy, nil
 }
 
 func compileRedactionSnapshot(source string, revision int64, rulesVersion string, cfg requestredact.Config, headers requestRedactionHeaders, overlays []requestRedactionChannelOverlay) (*requestRedactionSnapshot, error) {

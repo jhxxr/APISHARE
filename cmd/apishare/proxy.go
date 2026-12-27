@@ -308,7 +308,7 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 		var conversionErr error
 		upstreamAttempted := false
 		attempts := normalAttempts
-		capacityFallbackUsed := false
+		capacityReroutes := 0
 
 		for i := 0; i < attempts; i++ {
 			if err := c.Request.Context().Err(); err != nil {
@@ -340,12 +340,12 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 				} else {
 					tried[up.ID] = true
 				}
-				// One local capacity reroute per network-attempt round. Routing
+				// Bounded local capacity reroutes per network-attempt round. Routing
 				// also records tried suppliers/credentials, so none can repeat.
-				if capacityFallbackUsed {
+				if capacityReroutes >= maxLocalCapacityReroutes {
 					break
 				}
-				capacityFallbackUsed = true
+				capacityReroutes++
 				i--
 				continue
 			}
@@ -374,7 +374,7 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 			if attemptWasFirstOutputFallback {
 				firstOutputFallbackPending = false
 			}
-			capacityFallbackUsed = false
+			capacityReroutes = 0
 			upstreamAttempted = true
 			var toolLimit *upstreamToolLimitError
 			if errors.As(attemptErr, &toolLimit) {
@@ -873,6 +873,8 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 		return info, false, admissionErr
 	}
 	defer release()
+	finishTelemetry := beginUpstreamTelemetry(up)
+	defer finishTelemetry(0, false)
 	start := time.Now()
 	info.startedAt = start
 	// 总耗时覆盖整个转发过程（含流式输出），与只计到响应头的 LatencyMS 区分。
@@ -885,7 +887,7 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 	}
 	if err != nil {
 		if up.selectedKeyID != "" {
-			up.markRelayFailure(0, time.Time{})
+			up.markRelayFailure(0, time.Time{}, start)
 		}
 		return info, false, err
 	}
@@ -894,6 +896,11 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 	// Count actual attempts, including interrupted streams, but never penalize
 	// an upstream for client cancellation or request/configuration validation.
 	defer func() {
+		telemetryLatency := info.FirstTokenMS
+		if telemetryLatency <= 0 {
+			telemetryLatency = info.LatencyMS
+		}
+		finishTelemetry(telemetryLatency, err == nil && info.Status >= 200 && info.Status < 300)
 		var toolLimit *upstreamToolLimitError
 		var redactionFailure *requestredact.Error
 		var clientError *upstreamClientError
@@ -904,7 +911,7 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 			return
 		}
 		if err != nil || isRetryableStatus(info.Status) {
-			up.markRelayFailure(info.Status, retryAfter)
+			up.markRelayFailure(info.Status, retryAfter, start)
 		} else if info.Status >= 200 && info.Status < 300 {
 			up.markRelaySuccess(start)
 			markOpenCodeRateSuccess(up, start)
@@ -1001,14 +1008,10 @@ func doRelay(c *gin.Context, up *Upstream, task *relayTask) (info relayInfo, wro
 	defer resp.Body.Close()
 	info.Status = resp.StatusCode
 	info.failureHTTPStatus = resp.StatusCode
-	if up.selectedKeyID != "" && isRetryableStatus(info.Status) {
+	if isRetryableStatus(info.Status) {
 		retryAfter = retryAfterHeader(resp.Header)
 	}
-	if up.Type == "cline" && isRetryableStatus(info.Status) {
-		retryAfter = openCodeRetryAfter(resp.Header.Get("Retry-After"), time.Now())
-	}
 	if up.isOpenCode() && isRetryableStatus(info.Status) {
-		retryAfter = openCodeRetryAfter(resp.Header.Get("Retry-After"), time.Now())
 		if info.Status == http.StatusTooManyRequests && !up.CooldownDisabled {
 			rateLimit = recordOpenCodeRateLimit(up, retryAfter)
 			current, currentErr := cachedRoutingUpstream(up.ID)
@@ -1396,6 +1399,9 @@ func intFromAny(v any) int {
 // ---------- 请求体小工具 ----------
 
 func hasIncludeUsage(body []byte) bool {
+	if !bytes.Contains(body, []byte("include_usage")) {
+		return false
+	}
 	var m struct {
 		StreamOptions *struct {
 			IncludeUsage bool `json:"include_usage"`
@@ -1405,8 +1411,23 @@ func hasIncludeUsage(body []byte) bool {
 	return m.StreamOptions != nil && m.StreamOptions.IncludeUsage
 }
 
-// injectStreamUsage 以 map 往返的方式注入 stream_options.include_usage。
+// injectStreamUsage 优先在无 stream_options 时直接原位拼接 JSON 尾部（零反序列化、完整保留原键序与大整数精度），
+// 仅在检测到正文中含有 "stream_options" 字面量时回退到顶层 RawMessage 检查。
 func injectStreamUsage(body []byte) []byte {
+	if !bytes.Contains(body, []byte(`"stream_options"`)) {
+		trimmed := bytes.TrimSpace(body)
+		if len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' {
+			inner := bytes.TrimSpace(trimmed[1 : len(trimmed)-1])
+			const suffix = `"stream_options":{"include_usage":true}}`
+			out := make([]byte, 0, len(trimmed)+len(suffix)+1)
+			out = append(out, trimmed[:len(trimmed)-1]...)
+			if len(inner) > 0 {
+				out = append(out, ',')
+			}
+			out = append(out, suffix...)
+			return out
+		}
+	}
 	var m map[string]json.RawMessage
 	if json.Unmarshal(body, &m) != nil {
 		return body

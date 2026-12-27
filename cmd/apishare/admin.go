@@ -396,16 +396,20 @@ func registerAdminRoutes(r *gin.Engine) {
 		}
 		type upView struct {
 			Upstream
-			APIKey        string                   `json:"api_key"`
-			APIKeys       []upstreamCredentialView `json:"api_keys"`
-			KeyMasked     string                   `json:"key_masked"`
-			Fails         int                      `json:"fails"`
-			Healthy       bool                     `json:"healthy"`
-			CooldownUntil string                   `json:"cooldown_until,omitempty"`
-			PoolAccounts  int                      `json:"pool_accounts,omitempty"`
-			PoolRunning   bool                     `json:"pool_running,omitempty"`
-			ManagedPool   bool                     `json:"managed_pool,omitempty"`
+			APIKey         string                   `json:"api_key"`
+			APIKeys        []upstreamCredentialView `json:"api_keys"`
+			KeyMasked      string                   `json:"key_masked"`
+			Fails          int                      `json:"fails"`
+			Healthy        bool                     `json:"healthy"`
+			CooldownUntil  string                   `json:"cooldown_until,omitempty"`
+			ActiveRequests int64                    `json:"active_requests"`
+			EWMALatencyMS  int64                    `json:"ewma_latency_ms,omitempty"`
+			HalfOpen       bool                     `json:"half_open,omitempty"`
+			PoolAccounts   int                      `json:"pool_accounts,omitempty"`
+			PoolRunning    bool                     `json:"pool_running,omitempty"`
+			ManagedPool    bool                     `json:"managed_pool,omitempty"`
 		}
+		nowUnix := time.Now().Unix()
 		out := make([]upView, 0, len(ups))
 		for _, u := range ups {
 			count, running, managed := 0, false, false
@@ -419,14 +423,18 @@ func registerAdminRoutes(r *gin.Engine) {
 			if until := u.cooldownUntil(); !until.IsZero() {
 				cooldownUntil = until.UTC().Format(time.RFC3339)
 			}
+			healthy := u.availableForRelay()
 			out = append(out, upView{
-				Upstream:      u,
-				APIKeys:       u.credentialViews(),
-				KeyMasked:     maskKey(u.APIKey),
-				Fails:         u.relayFailures(),
-				Healthy:       u.availableForRelay(),
-				CooldownUntil: cooldownUntil,
-				PoolAccounts:  count, PoolRunning: running, ManagedPool: managed,
+				Upstream:       u,
+				APIKeys:        u.credentialViews(),
+				KeyMasked:      maskKey(u.APIKey),
+				Fails:          u.relayFailures(),
+				Healthy:        healthy,
+				CooldownUntil:  cooldownUntil,
+				ActiveRequests: u.schedulerInFlight(),
+				EWMALatencyMS:  u.schedulerEWMALatencyMS(nowUnix),
+				HalfOpen:       healthy && u.isHalfOpen(),
+				PoolAccounts:   count, PoolRunning: running, ManagedPool: managed,
 			})
 		}
 		c.JSON(200, out)

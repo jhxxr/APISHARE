@@ -29,11 +29,21 @@ func healthMarkRetryAfter(id int64, until time.Time) {
 	if until.IsZero() {
 		return
 	}
+	now := time.Now()
 	upHealth.Lock()
 	defer upHealth.Unlock()
+	if upHealth.failedAt == nil {
+		upHealth.failedAt = map[int64]time.Time{}
+	}
+	if upHealth.cooledAt == nil {
+		upHealth.cooledAt = map[int64]time.Time{}
+	}
 	if until.After(upHealth.until[id]) {
 		upHealth.until[id] = until
+		upHealth.failedAt[id] = now
+		upHealth.cooledAt[id] = now
 	}
+	syncUpHealthCountLocked()
 }
 
 // Only the explicit expired-reference error qualifies. Ordinary validation

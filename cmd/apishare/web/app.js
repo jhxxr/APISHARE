@@ -169,6 +169,12 @@ function dismissNewKey() {
 
 /* Authentication and navigation */
 function showLogin() {
+  investigationTrail.length = 0;
+  settingsBaseline.clear();
+  dirtySettings.clear();
+  $("setXAuthClientSecret").value = "";
+  $("setWebSearchKey").value = "";
+  leaveFailureView();
   cancelCoreLogin();
   closeLogDetails();
   $("logColumnsMenu").hidePopover();
@@ -256,15 +262,42 @@ function toggleSidebar(open) {
   if (restoreFocus) document.querySelector(".mobile-menu").focus();
   if (next && matchMedia("(max-width: 768px)").matches) document.querySelector(".tab.active").focus();
 }
-async function switchTab(name, updateHistory = true) {
+// Investigation links keep filters and focus in memory. No diagnostic text,
+// client IP or record identifiers are added to the URL or browser storage.
+const investigationTrail = [];
+async function investigate(name, prepare) {
+  const from = activeTab;
+  const resume = from === "logs" ? rememberLogView() : from === "failures" ? rememberFailureView() : null;
+  const focus = document.activeElement, scroll = window.scrollY;
+  if (from === "logs") closeLogDetails();
+  const undo = prepare?.();
+  investigationTrail.push({ from, focus, scroll, resume, undo });
+  await switchTab(name, true, true);
+  if (activeTab !== name.split("/")[0] || editorIsOpen()) return;
+  $("mainContent").focus({preventScroll: true});
+  window.scrollTo({top: 0, behavior: "instant"});
+}
+
+function inspectUpstream(id) {
+  if (id > 0) return investigate("upstreams/" + id);
+}
+
+async function switchTab(name, updateHistory = true, linked = false) {
   if (name === "subscriptions") name = "upstreams";
   const detailID = /^upstreams\/([1-9]\d*)$/.exec(name)?.[1];
-  if (editorIsOpen() && !$("editModal").open && Number(detailID) !== editProbe.id) {
+  if (editorIsOpen() && (!$("editModal").open || investigationTrail.length) && Number(detailID) !== editProbe.id) {
     await closeEdit();
     if (editorIsOpen()) return;
   }
   if (detailID) name = "upstreams";
   if (!validTab(name)) name = "dashboard";
+  const back = !linked && investigationTrail.at(-1)?.from === name ? investigationTrail.pop() : null;
+  if (!linked && !back && activeTab !== name) investigationTrail.length = 0;
+  const previous = investigationTrail.at(-1);
+  $("investigationBack").classList.toggle("hidden", !previous);
+  $("investigationBack").textContent = previous ? "← 返回" + tabNames[previous.from] : "";
+  if (activeTab === "logs" && name !== activeTab) closeLogDetails();
+  if (activeTab === "failures" && name !== activeTab) leaveFailureView();
   activeTab = name;
   document.querySelectorAll(".tab").forEach((button) => {
     const selected = button.dataset.tab === name;
@@ -280,8 +313,17 @@ async function switchTab(name, updateHistory = true) {
   if (name !== "keys") dismissNewKey();
   if (name !== "agent" && typeof clearAgentManagementSecret === "function") clearAgentManagementSecret();
   if (!detailID && !editorIsOpen()) cancelCoreLogin();
+  if (back) {
+    await back.undo?.();
+    if (activeTab !== name) return;
+    await back.resume?.();
+    if (activeTab !== name) return;
+    if (back.focus?.isConnected) back.focus.focus({preventScroll: true});
+    window.scrollTo({top: back.scroll, behavior: "instant"});
+    return;
+  }
   await loadCurrentTab();
-  if (detailID && (!editorIsOpen() || editProbe.id !== Number(detailID))) openEditUpstream(Number(detailID));
+  if (detailID && activeTab === name && (!editorIsOpen() || editProbe.id !== Number(detailID))) await openEditUpstream(Number(detailID));
 }
 async function loadCurrentTab() {
   if (activeTab === "dashboard") return Promise.all([loadStats(), loadRecent(), loadClientStats()]);
@@ -299,7 +341,11 @@ async function loadCurrentTab() {
 }
 async function refreshCurrent() {
   setBusy($("refreshButton"), true, "");
-  try { await loadCurrentTab(); } finally { setBusy($("refreshButton"), false); }
+  try {
+    if (activeTab === "settings" && dirtySettings.size) {
+      if (await askAction({title: "重新加载工作空间设置？", description: "刷新会丢弃各分区尚未保存的修改。", confirm: "放弃并刷新", danger: true})) await loadSettings(true);
+    } else await loadCurrentTab();
+  } finally { setBusy($("refreshButton"), false); }
 }
 document.querySelectorAll(".tab").forEach((button) => button.addEventListener("click", () => switchTab(button.dataset.tab)));
 function tabFromHistory() {
@@ -309,7 +355,9 @@ function tabFromHistory() {
   return "dashboard";
 }
 function followHistory() {
-  if (!$("appView").classList.contains("hidden")) switchTab(tabFromHistory(), false);
+  if ($("appView").classList.contains("hidden")) return;
+  const name = tabFromHistory();
+  if (activeTab !== name || editorIsOpen()) switchTab(name, false);
 }
 window.addEventListener("popstate", followHistory);
 window.addEventListener("hashchange", followHistory);
@@ -427,6 +475,17 @@ function renderDashboardOverview() {
   renderRankings();
   renderTrendChart();
 }
+function renderRateWindow(id, window, success) {
+  if (!window) { $(id).textContent = "统计时段未知"; return; }
+  const total = window.calls;
+  const count = success ? window.successes : total - window.successes;
+  const heading = (success ? "2xx 成功 " : "非 2xx 失败 ") + number(count) + " / " + number(total) + " 次请求";
+  $(id).textContent = heading + "\n" + fmtTime(window.start).slice(5) + " 至 " + fmtTime(window.end).slice(5) + "（北京时间）";
+}
+function showDashboardFailures() {
+  const window = dashboardCache?.kpi.success_window;
+  if (window) return openRelatedLogs({start: window.start, end: window.end, status: "failed"});
+}
 function renderDashboardKPI() {
   const kpi = dashboardCache.kpi;
   $("kpiRpm").textContent = fmtRate(kpi.rpm.value);
@@ -437,11 +496,15 @@ function renderDashboardKPI() {
   $("kpiRequests").textContent = fmtWide(kpi.requests.value);
   $("kpiRequests").title = number(kpi.requests.value) + " 次请求";
   $("kpiRequestsDelta").innerHTML = dashDelta(kpi.requests.change, "较昨日同期");
-  $("kpiSuccess").textContent = Number(kpi.success.value || 0).toFixed(2) + "%";
-  $("kpiSuccessDelta").innerHTML = dashDelta(kpi.success.change, "较前一个 24 小时");
+  const hasRequests = kpi.success_window?.calls !== 0;
+  $("kpiSuccess").textContent = hasRequests ? Number(kpi.success.value).toFixed(2) + "%" : "暂无请求";
+  $("kpiSuccessDelta").innerHTML = hasRequests ? dashDelta(kpi.success.change, "较此前 24 小时") : "";
+  renderRateWindow("successWindow", kpi.success_window, true);
+  renderRateWindow("errorWindow", kpi.error_window, false);
+  $("successFailures").disabled = !kpi.success_window?.calls;
   $("healthRpm").textContent = fmtRate(kpi.health.rpm);
   $("healthTpm").textContent = fmtCompact(kpi.health.tpm);
-  $("healthError").textContent = Number(kpi.health.error_rate || 0).toFixed(2) + "%";
+  $("healthError").textContent = kpi.error_window?.calls === 0 ? "暂无请求" : Number(kpi.health.error_rate).toFixed(2) + "%";
   $("healthP50").textContent = dashLatency(kpi.health.p50_ms);
   $("kpiRpmSpark").innerHTML = dashSparkline(kpi.rpm.spark, "kpiSparkRpm");
   $("kpiCostSpark").innerHTML = dashSparkline(kpi.cost.spark, "kpiSparkCost");
@@ -452,7 +515,7 @@ function renderDashboardKPI() {
     if ((trend.calls[index] || 0) > 0) lastRate = Number(trend.success[index] || 0) / Number(trend.calls[index]) * 100;
     return lastRate;
   });
-  $("kpiSuccessSpark").innerHTML = dashSparkline(successValues, "kpiSparkSuccess");
+  $("kpiSuccessSpark").innerHTML = hasRequests ? dashSparkline(successValues, "kpiSparkSuccess") : "";
 }
 function renderDashboardCache() {
   const cache = dashboardCache.cache;
@@ -612,7 +675,7 @@ async function loadRecent() {
   try {
     const result = await api("api/logs?page=1&size=5");
     $("recentTable").querySelector("tbody").innerHTML = result.items.length ? result.items.map((log) =>
-      '<tr><td><span class="cell-stack"><strong class="model-symbol-title">' + modelIcon(log.model) + esc(log.model) + '</strong><small>' + esc(log.upstream_name || "未分配上游") + '</small></span></td><td>' + esc(log.key_name) + '</td><td>' + statusBadge(log.status) + '</td><td>' + number(log.prompt_tokens + log.completion_tokens) + '</td><td><code>' + fmtUSD(log.cost_usd) + '</code></td><td class="timestamp">' + esc(fmtTime(log.created_at).slice(5)) + '</td></tr>'
+      '<tr><td><span class="cell-stack"><strong class="model-symbol-title">' + modelIcon(log.model) + esc(log.model) + '</strong><small>' + esc(log.upstream_name || "未分配上游") + '</small></span></td><td>' + esc(log.key_name) + '</td><td>' + (log.status >= 200 && log.status < 300 ? statusBadge(log.status) : '<button class="text-btn" onclick="openRelatedLogs({id:' + log.id + '})">' + statusBadge(log.status) + ' 查看失败</button>') + '</td><td>' + number(log.prompt_tokens + log.completion_tokens) + '</td><td><code>' + fmtUSD(log.cost_usd) + '</code></td><td class="timestamp">' + esc(fmtTime(log.created_at).slice(5)) + '</td></tr>'
     ).join("") : emptyRow(6, "还没有调用记录", "连接上游并创建密钥后，开始你的第一次调用。", "switchTab('upstreams')", "连接上游", "activity");
   } catch (error) { errorRow("recentTable", 6, error); }
 }
@@ -644,13 +707,11 @@ function renderKeys() {
   $("keyTotal").textContent = keysCache.length;
   $("keysTable").querySelector("tbody").innerHTML = keys.map((key) => {
     const masked = key.key.length > 16 ? key.key.slice(0, 8) + "••••" + key.key.slice(-4) : "••••••••";
-    const modelIDs = parseAllowlist(key.models);
-    const modelSummary = '<small class="key-model-summary" title="' + esc(modelIDs.join(", ")) + '">可用模型：' + (modelIDs.length ? modelIDs.length + " 个" : "未绑定，无法调用") + '</small>';
-    const keyCell = '<div class="key-value"><code>' + esc(masked) + '</code><button type="button" class="text-btn key-copy" onclick="copyKey(' + key.id + ')" aria-label="复制 ' + esc(key.name) + ' 的完整密钥" title="复制完整密钥">' + icon("copy") + '<span>复制</span></button><button type="button" class="text-btn key-refresh" onclick="refreshKey(' + key.id + ', this)" aria-label="刷新 ' + esc(key.name) + ' 的密钥" title="刷新生成新密钥（旧密钥立即失效）">' + icon("refresh") + '<span>刷新</span></button></div>';
+    const keyCell = '<div class="key-value"><code>' + esc(masked) + '</code><button type="button" class="text-btn key-copy" onclick="copyKey(' + key.id + ')" aria-label="复制 ' + esc(key.name) + ' 的完整密钥" title="复制完整密钥">' + icon("copy") + '<span>复制</span></button></div>';
     const selectCell = '<td class="upstream-select-cell"><input type="checkbox" data-key-select="' + key.id + '" ' + (selectedKeyIDs.has(key.id) ? "checked" : "") + ' aria-label="选择密钥 ' + esc(key.name) + '" onchange="toggleKeySelection(' + key.id + ', this.checked)"></td>';
     const xauthBadge = key.xauth_user ? '<span class="key-xauth-badge" title="XAuth 用户 · Sub: ' + esc(key.xauth_user.sub) + (key.xauth_user.last_login_at ? " · 最近登录: " + esc(fmtTime(key.xauth_user.last_login_at)) : "") + '">XAuth · ' + esc(key.xauth_user.email || key.xauth_user.name || key.xauth_user.sub) + '</span>' : "";
     const noteLine = key.note ? '<small class="key-note-line">' + esc(key.note) + '</small>' : "";
-    return '<tr>' + selectCell + '<td class="cell-stack"><div class="key-name-row"><strong>' + esc(key.name) + '</strong>' + xauthBadge + '</div>' + noteLine + '<small>#' + key.id + ' · ' + esc((key.created_at || "").slice(0, 10)) + '</small></td><td>' + keyCell + '</td><td class="key-models-col">' + renderKeyModelsCell(key) + '</td><td class="quota-cell">' + renderKeyQuotaSummary(key) + '</td><td><code>' + key.qps + " / " + key.concurrency + " / " + (key.rpm > 0 ? key.rpm : "不限") + " / " + (key.tpm > 0 ? key.tpm : "不限") + '</code></td><td><span class="badge ' + (key.enabled ? "on" : "off") + '">' + (key.enabled ? "启用" : "停用") + '</span></td><td><div class="row-actions"><button class="text-btn" onclick="openKeyModels(' + key.id + ')" aria-label="设置 ' + esc(key.name) + ' 的模型与限制">限制与模型</button><button class="text-btn" onclick="refreshKey(' + key.id + ', this)" aria-label="刷新 ' + esc(key.name) + ' 的密钥" title="重新生成密钥以防泄漏">刷新密钥</button><button class="text-btn" onclick="toggleKey(' + key.id + ", " + !key.enabled + ', this)" aria-label="' + (key.enabled ? "停用 " : "启用 ") + esc(key.name) + '">' + (key.enabled ? "停用" : "启用") + '</button><button class="icon-btn danger" onclick="deleteKey(' + key.id + ')" aria-label="删除 ' + esc(key.name) + '" title="删除密钥">' + icon("trash") + '</button></div></td></tr>';
+    return '<tr>' + selectCell + '<td class="cell-stack"><div class="key-name-row"><strong>' + esc(key.name) + '</strong>' + xauthBadge + '</div>' + noteLine + '<small>#' + key.id + ' · ' + esc((key.created_at || "").slice(0, 10)) + '</small></td><td>' + keyCell + '</td><td class="key-models-col">' + renderKeyModelsCell(key) + '</td><td class="quota-cell">' + renderKeyQuotaSummary(key) + '</td><td><code>' + key.qps + " / " + key.concurrency + " / " + (key.rpm > 0 ? key.rpm : "不限") + " / " + (key.tpm > 0 ? key.tpm : "不限") + '</code></td><td><span class="badge ' + (key.enabled ? "on" : "off") + '">' + (key.enabled ? "启用" : "停用") + '</span></td><td><div class="row-actions"><button class="text-btn" onclick="openKeyModels(' + key.id + ')" aria-label="设置 ' + esc(key.name) + ' 的模型与限制">限制与模型</button><button type="button" class="text-btn" aria-controls="keyActionMenu" aria-expanded="false" aria-label="更多操作 · ' + esc(key.name) + '" onclick="showKeyActions(' + key.id + ', this)">更多 ' + icon("more") + '</button></div></td></tr>';
   }).join("") || emptyRow(8, query ? "没有匹配的密钥" : "创建你的第一个 API 密钥", query ? "试试其他名称或筛选条件。" : "为成员分配独立的访问权限和调用额度。", query ? "" : "toggleKeyComposer(true)", "创建密钥", "key");
   if (typeof syncKeySelectionUI === "function") syncKeySelectionUI();
   labelTableCells("keysTable");
@@ -667,58 +728,76 @@ async function createKey(event) {
     showNewKeyBanner(key.key, "新密钥已生成", "请立即复制并保存这份完整密钥。");
     form.reset(); resetKeyModelPicker("key"); toggleKeyComposer(false);
     await loadKeys(); toast("密钥已创建");
-  } catch (error) { reportError(error); } finally { setBusy(button, false); }
+  } catch (error) { reportError(error); } finally { setBusy(button, false); renderKeyScope("key"); }
   return false;
 }
-async function refreshKey(id, button) {
+function toggleActionMenu(menu, button) {
+  const same = menu.matches(":popover-open") && menu.trigger === button;
+  menu.hidePopover();
+  if (same) return;
+  menu.trigger = button;
+  menu.onbeforetoggle = (event) => button.setAttribute("aria-expanded", String(event.newState === "open"));
+  menu.showPopover();
+  const rect = button.getBoundingClientRect();
+  menu.style.left = Math.max(8, Math.min(innerWidth - menu.offsetWidth - 8, rect.right - menu.offsetWidth)) + "px";
+  menu.style.top = Math.max(8, Math.min(innerHeight - menu.offsetHeight - 8, rect.bottom + 6)) + "px";
+  menu.querySelector("button").focus();
+}
+function showKeyActions(id, button) {
   const key = keysCache.find((item) => item.id === id);
-  const label = key ? "“" + key.name + "”" : "该密钥";
+  if (!key) return;
+  const menu = $("keyActionMenu");
+  menu.innerHTML = '<button onclick="toggleKey(' + id + ', ' + !key.enabled + ', this)">' + icon("key") + (key.enabled ? "停用" : "启用") + '密钥</button>'
+    + '<button class="danger" onclick="regenerateKey(' + id + ', this)">' + icon("refresh") + '重新生成密钥</button>'
+    + '<hr><button class="danger" onclick="deleteKey(' + id + ')">' + icon("trash") + '删除密钥</button>';
+  menu.onclick = () => { menu.hidePopover(); if (!$("actionDialog").open) button.focus(); };
+  toggleActionMenu(menu, button);
+}
+async function regenerateKey(id, button) {
+  const key = keysCache.find((item) => item.id === id);
+  if (!key) return;
   if (!await askAction({
-    title: "刷新 API 密钥？",
-    description: "刷新后将为" + label + "生成新的 sk- 密钥，原密钥及已登录的查询会话会立即失效；绑定的可用模型、额度、已用额度与调用记录保持不变。",
-    confirm: "刷新密钥",
+    title: "重新生成密钥？",
+    description: "确认后，“" + key.name + "”（#" + id + "）的旧密钥及已登录的查询会话立即失效。所有使用它的应用、脚本和客户端都需要更新密钥。模型授权、额度、用量和调用记录保留。",
+    confirm: "重新生成密钥",
     danger: true,
-  })) return;
-  if (button) setBusy(button, true, "刷新中…");
+  })) { $("keyActionMenu").trigger?.focus(); return; }
+  const trigger = $("keyActionMenu").trigger || button;
+  setBusy(trigger, true, "正在生成…");
   try {
     const updated = await api("api/keys/" + id + "/refresh", { method: "POST" });
-    showNewKeyBanner(updated.key, (updated.name ? "“" + updated.name + "”的密钥已刷新" : "密钥已刷新"), "旧密钥已立即失效，请复制并分发新的完整密钥。");
+    showNewKeyBanner(updated.key, (updated.name ? "“" + updated.name + "”的密钥已重新生成" : "密钥已重新生成"), "旧密钥已立即失效，请复制并分发新的完整密钥。");
     await loadKeys();
-    toast("密钥已刷新，旧密钥已失效");
-  } catch (error) { reportError(error, "密钥刷新失败"); } finally { if (button) setBusy(button, false); }
+    toast("密钥已重新生成，旧密钥已失效");
+  } catch (error) { reportError(error, "密钥重新生成失败"); } finally { setBusy(trigger, false); }
 }
-async function refreshKeyFromDialog() {
-  const id = typeof editingKeyModelsID === "number" ? editingKeyModelsID : null;
-  if (!id) return;
-  closeKeyModels();
-  await refreshKey(id);
-}
-async function batchRefreshSelectedKeys(button) {
-  const ids = Array.from(selectedKeyIDs || []).filter((id) => keysCache.some((item) => item.id === id));
-  if (!ids.length) { toast("请先勾选要刷新的密钥", "error"); return; }
+async function regenerateSelectedKeys(button) {
+  const keys = keysCache.filter((key) => selectedKeyIDs.has(key.id));
+  const ids = keys.map((key) => key.id);
+  if (ids.length < 2) return;
   if (!await askAction({
-    title: "批量刷新 " + ids.length + " 个 API 密钥？",
-    description: "所选的 " + ids.length + " 个密钥将全部重新生成，原有密钥会立即失效；各自的可用模型、额度和用量保持不变。",
-    confirm: "批量刷新",
+    title: "批量重新生成 " + ids.length + " 个密钥？",
+    description: "确认后，以下旧密钥及其查询会话立即失效。所有使用它们的应用、脚本和客户端都需要更新密钥。模型授权、额度和用量保留。\n" + keys.map((key) => "“" + key.name + "”（#" + key.id + "）").join("、"),
+    confirm: "批量重新生成",
     danger: true,
   })) return;
-  if (button) setBusy(button, true, "批量刷新中…");
+  if (button) setBusy(button, true, "正在批量生成…");
   try {
     const result = await api("api/keys/batch-refresh", { method: "POST", body: JSON.stringify({ key_ids: ids }) });
     const refreshed = Array.isArray(result?.keys) ? result.keys : [];
     if (refreshed.length === 1) {
       const updated = refreshed[0];
-      showNewKeyBanner(updated.key, (updated.name ? "“" + updated.name + "”的密钥已刷新" : "密钥已刷新"), "旧密钥已立即失效，请复制并分发新的完整密钥。");
+      showNewKeyBanner(updated.key, (updated.name ? "“" + updated.name + "”的密钥已重新生成" : "密钥已重新生成"), "旧密钥已立即失效，请复制并分发新的完整密钥。");
     } else if (refreshed.length > 1) {
       showNewKeyBanner(
         refreshed.map((item) => (item.name || "#" + item.id) + ": " + item.key).join("\n"),
-        "已批量刷新 " + refreshed.length + " 个密钥",
+        "已批量重新生成 " + refreshed.length + " 个密钥",
         "旧密钥已全部失效，可在下方复制或在列表中逐个复制新密钥。"
       );
     }
     await loadKeys();
-    toast("已刷新 " + (result?.refreshed_count || refreshed.length) + " 个密钥");
-  } catch (error) { reportError(error, "批量刷新失败"); } finally { if (button) setBusy(button, false); }
+    toast("已重新生成 " + (result?.refreshed_count || refreshed.length) + " 个密钥");
+  } catch (error) { reportError(error, "批量重新生成失败"); } finally { if (button) setBusy(button, false); }
 }
 async function toggleKey(id, enabled, button) {
   setBusy(button, true, "更新中");
@@ -778,6 +857,7 @@ async function loadUpstreams(quiet = false) {
     if (version !== requestVersions.upstreams) return;
     upsCache = result || [];
     upstreamOverviewCache = overview;
+    if (activeTab === "upstreams" || !requestVersions.modelOverview) loadModelOverview(true);
     $("navUpCount").textContent = upsCache.length;
     $("navUpCount").setAttribute("aria-label", upsCache.length + " 个上游");
     renderUpstreams(); stampRefresh();
@@ -831,7 +911,7 @@ async function testUpstream(id, button) {
 
 /* One editor for both creation and updates. */
 function editorValue() {
-  return JSON.stringify(["editName", "editType", "editOpenCodeTier", "editOpenCodeProtocol", "editBase", "editKey", "editProxy", "editHeaderOverrides", "editStructuredOutput", "editPriority", "editWeight", "editCooldownThreshold", "editCooldownSeconds", "editCooldownMaxSeconds", "editMaxConcurrency", "editModels", "editKeyMode", "editKeyProxyMode"].map((id) => $(id).value).concat($("editEnabled").checked, $("editCooldownDisabled").checked, $("editModelInput").value, $("modelMapBatch").value, [modelMappingDirtyValue(), editorAPIKeysPayload(), $("editKeyBatch").value], editorUpstreamType() === "cliproxy" ? coreUI.pending.map(item => [item.name, item.proxy_id]) : [], editorUpstreamType() === "cliproxy" && !coreUI.poolID ? coreUI.defaultProxy : 0));
+  return JSON.stringify(["editName", "editType", "editOpenCodeTier", "editOpenCodeProtocol", "editBase", "editKey", "editProxy", "editHeaderOverrides", "editStructuredOutput", "editPriority", "editWeight", "editCooldownThreshold", "editCooldownSeconds", "editCooldownMaxSeconds", "editMaxConcurrency", "editModels", "editKeyMode", "editKeyProxyMode"].map((id) => $(id).value).concat($("upstreamSelected").checked, $("editEnabled").checked, $("editCooldownDisabled").checked, $("editModelInput").value, $("modelMapBatch").value, [modelMappingDirtyValue(), editorAPIKeysPayload(), $("editKeyBatch").value], editorUpstreamType() === "cliproxy" ? coreUI.pending.map(item => [item.name, item.proxy_id]) : [], editorUpstreamType() === "cliproxy" && !coreUI.poolID ? coreUI.defaultProxy : 0));
 }
 function editorIsOpen() { return $("editModal").open || !$("upstreamDetailPage").classList.contains("hidden"); }
 function editorDirty() { return editorIsOpen() && editorValue() !== editProbe.initial; }
@@ -875,6 +955,7 @@ async function openEditor(upstream) {
   renderProxyOptions(upstream?.proxy_id || 0);
   prepareAPIKeysEditor(upstream);
   editProbe.selected = new Set(parseAllowlist($("editModels").value));
+  $(editProbe.selected.size ? "upstreamSelected" : "upstreamAll").checked = true;
   $("editEnabled").checked = creating || !!upstream.enabled;
   $("editEnabledRow").classList.toggle("hidden", creating);
   $("createEnabledNote").classList.toggle("hidden", !creating);
@@ -1137,7 +1218,7 @@ async function probeEditUpstream() {
     editProbe.models = [...new Set(result.models || [])];
     editProbe.selected = new Set(parseAllowlist($("editModels").value));
     $("editProbeInfo").className = "probe-info success";
-    $("editProbeInfo").textContent = editProbe.models.length ? (editorUpstreamType() === "cliproxy" ? "当前账号池返回 " : editorUpstreamType() === "opencode-free" ? "免费目录返回 " : "当前 Key 返回 ") + editProbe.models.length + " 个模型 · " + result.latency_ms + " ms · 勾选后保存为白名单" : "连接成功，但当前配置未返回可用模型。可检查权限或手动填写白名单。";
+    $("editProbeInfo").textContent = editProbe.models.length ? (editorUpstreamType() === "cliproxy" ? "当前账号池返回 " : editorUpstreamType() === "opencode-free" ? "免费目录返回 " : "当前 Key 返回 ") + editProbe.models.length + " 个模型 · " + result.latency_ms + " ms · 勾选后按所选模型提供服务" : "连接成功，但当前配置未返回可用模型。可检查权限或手动指定模型。";
     $("editProbeArea").classList.toggle("hidden", editProbe.models.length === 0);
     renderEditProbeList();
   } catch (error) {
@@ -1145,7 +1226,7 @@ async function probeEditUpstream() {
     $("editProbeInfo").className = "probe-info error";
     const status = error.message.match(/HTTP (\d{3})/);
     const hint = status && ({ 401: "当前 Key 认证失败，请检查密钥", 403: "当前 Key 没有模型列表访问权限", 404: "未找到模型接口，请检查 Base URL 和接口类型", 407: "代理认证失败，请检查代理用户名和密码", 429: "上游请求过于频繁，请稍后重试" })[status[1]];
-    $("editProbeInfo").textContent = "获取失败：" + (hint ? hint + "：" + error.message : error.message) + "。仍可手动填写白名单。";
+    $("editProbeInfo").textContent = "获取失败：" + (hint ? hint + "：" + error.message : error.message) + "。仍可手动指定模型。";
   } finally { if (generation === editProbe.generation) setBusy($("probeEditorButton"), false); }
 }
 async function saveEditUpstream(event) {
@@ -1155,6 +1236,7 @@ async function saveEditUpstream(event) {
   if (!validateEditorAPIKeys()) return false;
   if (!validateHeaderOverrides()) { jumpEditor("editorHeaders"); $("editHeaderOverrides").reportValidity(); return false; }
   commitModelInput();
+  if (!validateUpstreamScope()) return false;
   if ($("modelMapBatch").value.trim() && !applyModelMapBatch()) { jumpEditor("editorModels"); return false; }
   if (!validateModelMap()) {
     jumpEditor("editorModels");
@@ -1363,6 +1445,7 @@ async function loadWebSearchSettings() {
     webSearchSettings = await api("api/settings/web-search");
     $("setWebSearchProvider").value = webSearchSettings.provider;
     renderWebSearchSettings();
+    updateSettingsDraft("search", true);
     status.textContent = "";
     fields.disabled = false;
   } catch (error) { status.textContent = "网页搜索设置加载失败：" + error.message; }
@@ -1380,19 +1463,17 @@ async function saveWebSearchSettings(event) {
     webSearchSettings = await api("api/settings/web-search", { method: "PUT", body: JSON.stringify({ provider, api_key }) });
     $("setWebSearchProvider").value = webSearchSettings.provider;
     renderWebSearchSettings();
+    updateSettingsDraft("search", true);
     toast("网页搜索设置已保存");
   } catch (error) { reportError(error, "保存网页搜索设置失败"); }
   finally { fields.disabled = false; setBusy(button, false); }
   return false;
 }
 
-async function loadSettings() {
-  const searchSettings = loadWebSearchSettings();
+async function loadGeneralSettings() {
   try {
     if (!proxiesCache.length && typeof loadProxies === "function") await loadProxies(true);
     const settings = await api("api/settings");
-    await loadAgentPurgePolicy();
-    await loadRequestRedactionPolicy();
     $("setTtl").value = settings.affinity_ttl_min; $("setRetry").value = settings.retry;
     $("setInject").checked = !!settings.inject_stream_usage;
     $("setLogRetention").value = String(settings.log_retention_days ?? 7);
@@ -1419,9 +1500,10 @@ async function loadSettings() {
       $("xauthTestStatus")?.classList.add("hidden");
     }
     applySiteBranding(settings);
-    settingsReady = true; stampRefresh();
+    settingsReady = true;
+    updateSettingsDraft("general", true);
+    stampRefresh();
   } catch (error) { settingsReady = false; reportError(error, "设置加载失败"); }
-  await searchSettings;
 }
 
 async function loadAgentPurgePolicy() {
@@ -1432,6 +1514,7 @@ async function loadAgentPurgePolicy() {
     agentPurgePolicyState = await api("api/agent-purge/policy");
     $("agentPurgeAdminEnabled").checked = !!agentPurgePolicyState.enabled;
     renderAgentPurgePolicyPairs();
+    updateSettingsDraft("prompts", true);
     $("saveAgentPurgePolicy").disabled = false;
   } catch (error) {
     agentPurgePolicyState = null;
@@ -1454,6 +1537,7 @@ function renderAgentPurgePolicyPairs() {
 
 async function saveAgentPurgePolicy(button = $("saveAgentPurgePolicy")) {
   if (!agentPurgePolicyState) return;
+  $("settingsPrompts").inert = true;
   const pairs = agentPurgePolicyState.pairs.filter((pair) => pair.enabled).map(({ model, upstream_id }) => ({ model, upstream_id }));
   setBusy(button, true, "正在保存…");
   try {
@@ -1461,7 +1545,7 @@ async function saveAgentPurgePolicy(button = $("saveAgentPurgePolicy")) {
     await loadAgentPurgePolicy();
     toast("个性化提示词授权已保存");
   } catch (error) { reportError(error, "保存提示词授权失败"); }
-  finally { setBusy(button, false); if (!agentPurgePolicyState) button.disabled = true; }
+  finally { $("settingsPrompts").inert = false; setBusy(button, false); if (!agentPurgePolicyState) button.disabled = true; }
 }
 async function saveSettings(event) {
   event.preventDefault();
@@ -1473,14 +1557,16 @@ async function saveSettings(event) {
   const button = event.currentTarget.querySelector('[type="submit"]');
   setBusy(button, true, "正在保存…");
   try {
+    $("settingsForm").inert = true;
     await api("api/settings", { method: "PUT", body: JSON.stringify({ affinity_ttl_min: Number($("setTtl").value), retry: Number($("setRetry").value), inject_stream_usage: $("setInject").checked, log_retention_days: Number($("setLogRetention").value), site_title: siteTitleValue, xauth_enabled: $("setXAuthEnabled")?.checked ?? false, xauth_issuer: ($("setXAuthIssuer")?.value || "").trim(), xauth_client_id: ($("setXAuthClientID")?.value || "").trim(), xauth_client_secret: ($("setXAuthClientSecret")?.value || "").trim(), xauth_clear_secret: $("setXAuthClearSecret")?.checked ?? false, xauth_default_qps: Number($("setXAuthQps")?.value) || 3, xauth_default_concurrency: Number($("setXAuthConc")?.value) || 5, xauth_default_models: parseAllowlist($("xauthDefaultModels")?.value || "").join(","), ...Object.fromEntries(Object.entries({ xauth_default_quota_usd: xauthQuota.quota_usd, xauth_default_model_quotas: xauthQuota.model_quotas })) }) });
-    await loadSettings(); toast("工作空间设置已保存");
-  } catch (error) { reportError(error, "保存失败"); } finally { setBusy(button, false); }
+    await loadGeneralSettings();
+    if (settingsReady) toast("通用设置已保存");
+  } catch (error) { reportError(error, "保存失败"); } finally { $("settingsForm").inert = false; setBusy(button, false); }
   return false;
 }
 
 /* Reusable accessible confirmation and quota dialogs. */
-function syncModalLock() { document.body.classList.toggle("modal-open", $("editModal").open || $("actionDialog").open || $("keyModelsDialog").open || !!$("keyBatchModelsDialog")?.open || $("modelTestDialog").open || $("logDetailDialog").open || $("poolInspectorDialog").open || !!$("pricingEditDialog")?.open); }
+function syncModalLock() { document.body.classList.toggle("modal-open", $("editModal").open || $("actionDialog").open || $("keyModelsDialog").open || !!$("keyBatchModelsDialog")?.open || $("modelTestDialog").open || $("logDetailDialog").open || $("failureDetailDialog").open || $("poolInspectorDialog").open || !!$("pricingEditDialog")?.open); }
 async function testXAuthConnection(button) {
   const status = $("xauthTestStatus");
   status.className = "probe-info";
@@ -1559,7 +1645,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && $("sidebar").classList.contains("is-open") && !$("editModal").open) toggleSidebar(false);
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && editorIsOpen() && !$("actionDialog").open && !editProbe.saving) { event.preventDefault(); $("upstreamEditorForm").requestSubmit(); }
 });
-window.addEventListener("beforeunload", (event) => { if (editorDirty() || deploymentDirty() || announcementDirty()) { event.preventDefault(); event.returnValue = ""; } });
+window.addEventListener("beforeunload", (event) => { if (editorDirty() || deploymentDirty() || announcementDirty() || dirtySettings.size) { event.preventDefault(); event.returnValue = ""; } });
 let resizeFrame = 0;
 window.addEventListener("resize", () => {
   if (resizeFrame) cancelAnimationFrame(resizeFrame);
@@ -1567,6 +1653,7 @@ window.addEventListener("resize", () => {
 });
 document.querySelectorAll("svg.icon").forEach((svg) => { svg.setAttribute("aria-hidden", "true"); svg.setAttribute("focusable", "false"); });
 $("todayLabel").textContent = new Date().toLocaleDateString("zh-CN", { timeZone: "Asia/Shanghai", month: "long", day: "numeric", weekday: "long" });
+initSettingsDirectory();
 initDeployment();
 initOutboundProxies();
 initKeyModels();

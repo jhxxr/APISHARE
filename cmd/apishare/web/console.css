@@ -47,6 +47,11 @@
 .admin-console .page-heading p { grid-column: 2; margin-top: 3px; font-size: 11px; }
 .admin-console .page-heading .eyebrow { display: none; }
 .heading-actions { display: flex; align-items: center; gap: 12px; }
+#tab-keys .heading-actions { flex-wrap: wrap; }
+@media (max-width: 600px) {
+  #tab-keys .heading-actions { gap: 8px; width: 100%; }
+  #tab-keys .heading-actions .btn { flex: 1 0 auto; padding-inline: 8px; gap: 5px; min-height: 44px; }
+}
 .heading-date { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .admin-console .btn { min-height: 36px; padding: 7px 14px; border-radius: 12px; font-size: 12px; font-weight: 500; }
 .admin-console .btn.ghost { border-color: var(--border-strong); }
