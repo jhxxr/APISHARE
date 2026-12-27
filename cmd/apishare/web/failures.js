@@ -1,12 +1,19 @@
-// Failure diagnostics: a saved console of failed relay attempts.
-// The list is intentionally plain so one click reveals the whole request.
+// Failure events have their own retention and may not match final request counts.
 let failureLogsCache = [];
 let failureLogSettingsCache = { enabled: true, max_mb: 32, entry_kib: 64, full_content: false };
 let failureLogSelected = "";
-let failureLogRequestVersion = 0;
+let failureLogRequestVersion = 0, failureDetailVersion = 0;
+let failureView = "groups", failureGroup = null, failureTrace = "";
+let failurePageCache = null, failureListController = null, failureDetailController = null;
+let failureDetailName = "";
+const failureFields = [["start", "failureStart"], ["end", "failureEnd"], ["model", "failureModel"], ["channel", "failureChannel"], ["kind", "failureKind"]];
 
 function initFailures() {
   warnFullContentScope();
+  $("failureDetailDialog").addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeFailurePanel();
+  });
 }
 
 function warnFullContentScope() {
@@ -64,62 +71,206 @@ async function saveFailureSettings(changedField = "") {
   }
 }
 
-async function loadFailureLogs(page = failuresPage) {
-  const version = ++failureLogRequestVersion;
-  const size = Number($("failureLogPageSize").value) || 50;
-  const target = Math.max(1, Number(page) || 1);
-  try {
-    const data = await api("api/failure-logs?limit=" + size + "&offset=" + (target - 1) * size);
-    if (version !== failureLogRequestVersion) return;
-    failureLogsCache = data.items || [];
-    failuresPage = target;
-    // The list payload reports a single effective `enabled` flag; settings only
-    // carries the retention fields, so merge instead of replacing.
-    failureLogSettingsCache = { ...failureLogSettingsCache, ...(data.settings || {}), enabled: Boolean(data.enabled) };
-    failureLogSettingsFromCache();
-    renderFailureLogList(data);
-  } catch (err) {
-    if (version !== failureLogRequestVersion) return;
-    $("failureLogList").innerHTML = `<div class="failure-empty">${esc(err.message || "无法加载失败记录")}</div>`;
+function setFailureView(view) {
+  failureView = view;
+  applyFailureFilters();
+}
+
+function applyFailureFilters() {
+  failureGroup = null;
+  failureLogSelected = "";
+  return loadFailureLogs(1);
+}
+
+function clearFailureTrace() {
+  failureTrace = "";
+  applyFailureFilters();
+}
+
+function resetFailureFilters() {
+  $("failureFilters").reset();
+  clearFailureTrace();
+}
+
+function inspectFailures(log) {
+  return investigate("failures", () => {
+    const restore = rememberFailureView();
+    $("failureFilters").reset();
+    failureTrace = log.trace_id || "";
+    if (!failureTrace) $("failureModel").value = log.model;
+    failureView = "records";
+    failureLogSelected = "";
+    failureGroup = null;
+    failuresPage = 1;
+    return () => restore(false);
+  });
+}
+
+function rememberFailureView() {
+  const fields = [...failureFields.map(([, id]) => id), "failureLogPageSize"].map((id) => [id, $(id).value]);
+  const group = failureGroup, trace = failureTrace, view = failureView, page = failuresPage;
+  const selected = failureLogSelected, data = failurePageCache, top = $("failureLogList").scrollTop;
+  const panel = $("failureDetailDialog").open, detailTop = $("failureLogDetail").scrollTop;
+  return async (visible = true) => {
+    failureGroup = group; failureTrace = trace; failureView = view; failuresPage = page;
+    failureLogSelected = selected;
+    failurePageCache = data;
+    failureLogsCache = data?.items || [];
+    renderFailureControls(data);
+    for (const [id, value] of fields) $(id).value = value;
+    if (!visible) return;
+    if (!data) return loadFailureLogs(page, selected);
+    const pending = renderFailureLogList(data, selected, panel);
+    $("failureLogList").scrollTop = top;
+    await pending;
+    if (activeTab !== "failures" || selected !== failureLogSelected) return;
+    if (!panel) focusFailureRow();
+    $("failureLogDetail").scrollTop = detailTop;
+  };
+}
+
+async function showFailureGroup(name) {
+  const row = failureLogsCache.find((item) => item.name === name);
+  if (!row?.count || name !== failureDetailName) return;
+  failureGroup = { name, page: failuresPage, top: $("failureLogList").scrollTop };
+  closeFailurePanel(false);
+  await loadFailureLogs(1, name);
+  focusFailureRow();
+}
+
+async function backToFailureGroups() {
+  const group = failureGroup;
+  if (!group) return;
+  failureGroup = null;
+  await loadFailureLogs(group.page, group.name);
+  $("failureLogList").scrollTop = group.top;
+  focusFailureRow();
+}
+
+function renderFailureControls(data) {
+  const grouped = failureView === "groups" && !failureGroup;
+  for (const [id, active] of [["failureGroups", grouped], ["failureRecords", !grouped]]) {
+    $(id).classList.toggle("active", active);
+    $(id).setAttribute("aria-pressed", String(active));
+  }
+  $("failureGroupBack").classList.toggle("hidden", !failureGroup);
+  $("failureTraceFilter").classList.toggle("hidden", !failureTrace);
+  $("failureTraceFilter").textContent = "请求编号 · " + failureTrace + " ×";
+  if (!data) return;
+  const kind = $("failureKind"), current = kind.value;
+  const kinds = new Set(data.kinds || []);
+  if (current) kinds.add(current);
+  kind.replaceChildren(new Option("全部类型", ""), ...[...kinds].map((value) => new Option(value, value)));
+  kind.value = current;
+  const models = new Set([...(modelOverviewCache?.models || []).map((item) => item.model), ...failureLogsCache.map((item) => item.model)]);
+  const channels = new Set([...upsCache.map((item) => item.name), ...failureLogsCache.map((item) => item.channel)]);
+  for (const [id, options] of [["failureModels", models], ["failureChannels", channels]]) {
+    $(id).replaceChildren(...[...options].filter(Boolean).sort().map((value) => new Option(value, value)));
   }
 }
 
-function renderFailureLogList(data) {
-  const items = data.items || [];
-  const total = data.total || 0;
+// A detail is actionable only after the matching file has finished loading.
+// Invalidate even when reselecting the same file (A -> B -> A).
+function clearFailureDetail(message) {
+  failureDetailVersion++;
+  failureDetailController?.abort();
+  failureDetailController = null;
+  failureDetailName = "";
+  $("failureLogDetail").innerHTML = '<div class="failure-detail-empty">' + esc(message) + '</div>';
+}
+
+function leaveFailureView() {
+  failureLogRequestVersion++;
+  failureListController?.abort();
+  $("failureLogList").inert = false;
+  $("failureLogList").setAttribute("aria-busy", "false");
+  closeFailurePanel(false);
+  clearFailureDetail("请选择记录");
+}
+
+async function loadFailureLogs(page = failuresPage, selected = failureLogSelected) {
+  const version = ++failureLogRequestVersion;
+  clearFailureDetail("正在读取列表…");
+  $("failureLogList").inert = true;
+  failureLogSelected = selected;
+  failureListController?.abort();
+  failureListController = new AbortController();
   const size = Number($("failureLogPageSize").value) || 50;
-  $("navFailureCount").textContent = total > 999 ? "999+" : String(total);
-  $("failureLogSummary").textContent = data.enabled
-    ? `共 ${total} 条记录 · 最多保存 ${failureLogSettingsCache.max_mb} MB`
-    : "失败诊断当前已关闭，不再记录新的失败请求；已有记录仍可查看。";
+  const target = Math.max(1, Number(page) || 1);
+  const query = new URLSearchParams({limit: size, offset: (target - 1) * size, view: failureGroup ? "records" : failureView});
+  if (failureGroup) query.set("group", failureGroup.name);
+  if (failureTrace) query.set("request_id", failureTrace);
+  for (const [field, id] of failureFields) {
+    const value = $(id).value.trim();
+    if (value) query.set(field, field === "start" || field === "end" ? logDateISO(value, field === "end", false) : value);
+  }
+  renderFailureControls();
+  $("failureLogSummary").textContent = "正在查找失败事件…";
+  $("failureLogList").setAttribute("aria-busy", "true");
+  try {
+    const data = await api("api/failure-logs?" + query, {signal: failureListController.signal});
+    if (version !== failureLogRequestVersion) return;
+    if (target > 1 && (target - 1) * size >= data.total) return loadFailureLogs(Math.max(1, Math.ceil(data.total / size)), selected);
+    failureLogsCache = data.items || [];
+    failurePageCache = data;
+    if (failuresPage !== target || !failureLogSelected) $("failureLogList").scrollTop = 0;
+    failuresPage = target;
+    failureLogSettingsCache = { ...failureLogSettingsCache, ...(data.settings || {}), enabled: Boolean(data.enabled) };
+    failureLogSettingsFromCache();
+    renderFailureControls(data);
+    return renderFailureLogList(data, selected);
+  } catch (err) {
+    if (version !== failureLogRequestVersion || err.name === "AbortError") return;
+    failureLogSelected = "";
+    failurePageCache = null;
+    failureLogsCache = [];
+    $("failureLogSummary").textContent = "查找失败";
+    $("failureLogList").innerHTML = '<div class="failure-empty">' + esc(err.message || "无法加载失败记录") + '</div>';
+    $("failureLogDetail").replaceChildren();
+    $("failureLogPrev").disabled = $("failureLogNext").disabled = true;
+    $("failureLogRange").textContent = "";
+  } finally {
+    if (version === failureLogRequestVersion) {
+      $("failureLogList").inert = false;
+      $("failureLogList").setAttribute("aria-busy", "false");
+    }
+  }
+}
+
+function renderFailureLogList(data, selected = failureLogSelected, showPanel = false) {
+  const items = data.items || [];
+  const total = data.total || 0, stored = data.stored ?? total;
+  const grouped = failureView === "groups" && !failureGroup && data.matched !== undefined;
+  const size = Number($("failureLogPageSize").value) || 50;
+  $("navFailureCount").textContent = stored > 999 ? "999+" : String(stored);
+  const unit = grouped ? "组" : "条";
+  const result = grouped ? "筛选后 " + data.matched + " 条事件，按模型、原因和北京时间整点小时分为 " + total + " 组，次数最多的在前" :
+    (failureGroup ? "本组 " : "筛选后 ") + total + " 条事件";
+  $("failureLogSummary").textContent = result + " · 已保存 " + stored + " 条" +
+    (data.enabled ? " · 最多保存 " + failureLogSettingsCache.max_mb + " MB" : " · 已关闭记录，历史事件仍可查看") +
+    (data.skipped ? " · " + data.skipped + " 条无法读取" : "");
   $("failureLogPage").textContent = String(failuresPage);
   $("failureLogPrev").disabled = failuresPage <= 1;
   $("failureLogNext").disabled = failuresPage * size >= total;
-  const from = total === 0 ? 0 : (failuresPage - 1) * size + 1;
-  const to = Math.min(failuresPage * size, total);
-  $("failureLogRange").textContent = total === 0 ? "" : `第 ${from}–${to} 条，共 ${total} 条`;
-
+  const from = (failuresPage - 1) * size + 1;
+  $("failureLogRange").textContent = total ? "第 " + from + "–" + Math.min(failuresPage * size, total) + " " + unit + "，共 " + total + " " + unit : "";
+  failureLogSelected = items.some((item) => item.name === selected) ? selected : "";
+  if (!failureLogSelected) clearFailureDetail(grouped ? "选择分组查看最近一次失败样本和组内明细。" : "选择一条记录查看失败详情。");
   if (!items.length) {
-    $("failureLogList").innerHTML = `<div class="failure-empty">${data.enabled
-      ? "还没有失败记录。请求成功时不会生成条目。"
-      : "失败诊断已关闭。"}</div>`;
-    $("failureLogDetail").innerHTML = '<div class="failure-detail-empty">从左侧选择一条失败记录查看完整细节</div>';
-    failureLogSelected = "";
+    $("failureLogList").innerHTML = '<div class="failure-empty">' + (failureTrace ? "没有保存对应事件。记录可能已过期，或请求发生时未开启诊断。" : "没有匹配的失败事件。请调整筛选条件或检查保存设置。") + '</div>';
     return;
   }
   $("failureLogList").innerHTML = items.map((item) => {
     const active = item.name === failureLogSelected;
-    return `<button type="button" class="failure-row${active ? " active" : ""}" role="listitem" data-failure="${esc(item.name)}" onclick="openFailureLog(this.dataset.failure)">
-      <span class="failure-row-top"><span class="failure-kind">${esc(item.failure_kind || "unknown")}</span><span class="failure-status">${esc(item.gateway_status || 0)}</span><span class="failure-time">${esc(failureLogTime(item.time))}</span></span>
+    return `<button type="button" class="failure-row${active ? " active" : ""}" aria-pressed="${active}" data-failure="${esc(item.name)}" onclick="openFailureLog(this.dataset.failure)">
+      <span class="failure-row-top"><span class="failure-kind">${esc(item.failure_kind || "unknown")}</span><span class="failure-status">${esc(item.gateway_status || 0)}</span>
+      ${item.count ? `<strong class="failure-count">${item.count} 次</strong>` : ""}</span>
       <span class="failure-row-model">${esc(item.model || "（未识别模型）")}</span>
       <span class="failure-row-summary">${esc(failureLogSummary(item.summary, item.failure_kind) || item.route || "")}</span>
-      <span class="failure-row-meta"><span>${esc(item.channel || "未知上游")}</span><span>${fmtFailureDuration(item.duration_ms)}</span><span>${fmtFailureSize(item.size)}</span></span>
+      <span class="failure-row-meta">${item.count ? "最近一次 " : ""}${esc(failureLogTime(item.time))}${item.count ? " · 查看样本" : ` · ${esc(item.channel || "未分配上游")} · ${fmtFailureDuration(item.duration_ms)} · ${fmtFailureSize(item.size)}`}</span>
     </button>`;
   }).join("");
-  if (failureLogSelected && !items.some((item) => item.name === failureLogSelected)) {
-    failureLogSelected = "";
-    $("failureLogDetail").innerHTML = '<div class="failure-detail-empty">从左侧选择一条失败记录查看完整细节</div>';
-  }
+  if (failureLogSelected) return openFailureLog(failureLogSelected, showPanel);
 }
 
 function fmtFailureDuration(ms) {
@@ -137,18 +288,52 @@ function failureLogTime(value) {
   return new Date(value).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
 }
 
-async function openFailureLog(name) {
-  if (!name) return;
+function showFailurePanel() {
+  const panel = $("failureDetailDialog");
+  if (!matchMedia("(max-width: 1100px)").matches || panel.open) return;
+  panel.append($("failureLogDetail"));
+  panel.showModal();
+  syncModalLock();
+  $("failureDialogHeading").focus({preventScroll: true});
+}
+
+function focusFailureRow() {
+  const row = $("failureLogList").querySelector(".active");
+  row?.focus({preventScroll: true});
+  row?.scrollIntoView({block: "nearest"});
+}
+
+function closeFailurePanel(restore = true) {
+  const panel = $("failureDetailDialog");
+  if (!panel.open) return;
+  panel.close();
+  $("failureLayout").append($("failureLogDetail"));
+  syncModalLock();
+  if (restore) focusFailureRow();
+}
+
+async function openFailureLog(name, showPanel = true) {
+  if (!name || !failureLogsCache.some((item) => item.name === name)) return;
+  clearFailureDetail("正在读取…");
+  const version = failureDetailVersion;
+  failureDetailController = new AbortController();
   failureLogSelected = name;
-  document.querySelectorAll("[data-failure]").forEach((row) => row.classList.toggle("active", row.dataset.failure === name));
+  document.querySelectorAll("[data-failure]").forEach((row) => {
+    const matched = row.dataset.failure === name;
+    row.classList.toggle("active", matched);
+    row.setAttribute("aria-pressed", String(matched));
+  });
   const detail = $("failureLogDetail");
-  detail.innerHTML = '<div class="failure-detail-empty">正在读取…</div>';
+  if (showPanel) showFailurePanel();
+  detail.scrollTop = 0;
   try {
-    const entry = await api("api/failure-logs/" + encodeURIComponent(name));
-    if (failureLogSelected !== name) return;
+    const entry = await api("api/failure-logs/" + encodeURIComponent(name), {signal: failureDetailController.signal});
+    if (failureLogSelected !== name || version !== failureDetailVersion) return;
+    if (entry.name !== name) throw new Error("返回的记录与所选文件不一致，请刷新重试");
     renderFailureLogDetail(entry);
+    failureDetailName = entry.name;
   } catch (err) {
-    if (failureLogSelected !== name) return;
+    if (failureLogSelected !== name || version !== failureDetailVersion) return;
     detail.innerHTML = `<div class="failure-detail-empty">${esc(err.message || "无法读取该记录")}</div>`;
   }
 }
@@ -187,7 +372,15 @@ function renderFailureLogDetail(entry) {
   parts.push(`<div class="failure-detail-head">
     <div><span class="failure-kind">${esc(upstream.failure_kind || upstream.error_type || "unknown")}</span><h2>${esc(request.model || "（未识别模型）")}</h2>
     <p class="failure-muted">${esc(request.method || "")} ${esc(request.route || "")} · ${esc(failureLogTime(entry.time))}</p></div>
-    <button type="button" class="btn ghost" onclick="deleteFailureLog('${esc(entry.name || failureLogSelected)}')" aria-label="删除这条失败记录"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg> 删除</button>
+    <button type="button" class="btn ghost" data-record="${esc(entry.name)}" onclick="deleteFailureLog(this.dataset.record)" aria-label="删除这条失败记录"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg> 删除</button>
+  </div>`);
+  if (summary) parts.push(`<section class="failure-section"><h3>失败摘要</h3><p class="failure-summary-text">${esc(summary)}</p></section>`);
+  const group = failureLogsCache.find((item) => item.name === entry.name && item.count);
+  parts.push(`<div class="failure-links">
+    ${group ? `<button type="button" class="btn mini ghost" data-record="${esc(entry.name)}" onclick="showFailureGroup(this.dataset.record)">查看本组明细（${group.count}）</button>` : ""}
+    ${request.model ? `<button type="button" class="text-btn" data-model="${esc(request.model)}" onclick="inspectModel(this.dataset.model)">查看模型来源</button>` : ""}
+    ${upstream.channel_id ? `<button type="button" class="text-btn" data-id="${esc(upstream.channel_id)}" onclick="inspectUpstream(Number(this.dataset.id))">查看上游</button>` : ""}
+    ${entry.request_id ? `<button type="button" class="text-btn" data-trace="${esc(entry.request_id)}" onclick="openRelatedLogs({trace:this.dataset.trace})">查看关联请求</button>` : ""}
   </div>`);
   parts.push(`<div class="failure-facts">
     <div><span>请求编号</span><strong class="failure-mono">${esc(entry.request_id || "—")}</strong></div>
@@ -198,7 +391,6 @@ function renderFailureLogDetail(entry) {
     <div><span>上游</span><strong>${esc(upstream.channel || "—")}</strong></div>
     <div><span>上游模型</span><strong>${esc(upstream.model || "—")}</strong></div>
   </div>`);
-  if (summary) parts.push(`<section class="failure-section"><h3>失败摘要</h3><p class="failure-summary-text">${esc(summary)}</p></section>`);
   if (contentOmitted) parts.push('<p class="failure-muted">正文与请求头因请求强制脱敏策略未保存；这不是失败原因，切换“完整原文”也不会覆盖该策略。已省略的内容无法恢复。</p>');
   const requestCut = !contentOmitted && (request.truncated || request.raw_body_truncated);
   const cutoffNote = entry.truncated_reason === "entry_limit" || entry.truncated
@@ -225,17 +417,29 @@ function renderFailureLogDetail(entry) {
 }
 
 async function deleteFailureLog(name) {
-  name = name || failureLogSelected;
-  if (!name) return;
-  if (!await askAction({ title: "删除这条失败记录？", description: "删除后无法恢复。", confirm: "删除", danger: true })) return;
+  const version = failureDetailVersion;
+  const current = () => name && name === failureDetailName && name === failureLogSelected && version === failureDetailVersion;
+  if (!current()) return;
+  const row = failureLogsCache.find((item) => item.name === name);
+  if (!row || !await askAction({
+    title: "删除这条失败记录？",
+    description: (row.model || "未识别模型") + " · " + failureLogTime(row.time) + "\n记录文件 " + name + "\n仅删除这一条记录，删除后无法恢复。",
+    confirm: "删除", danger: true,
+  }) || !current()) return;
+  clearFailureDetail("正在删除这条记录…");
+  const deletingVersion = failureDetailVersion;
   try {
     await api("api/failure-logs/" + encodeURIComponent(name), { method: "DELETE" });
-    if (failureLogSelected === name) {
-      failureLogSelected = "";
-      $("failureLogDetail").innerHTML = '<div class="failure-detail-empty">从左侧选择一条失败记录查看完整细节</div>';
+    if (deletingVersion !== failureDetailVersion) return;
+    closeFailurePanel(false);
+    if (failureGroup?.name === name) {
+      const page = failureGroup.page;
+      failureGroup = null;
+      return loadFailureLogs(page, "");
     }
-    await loadFailureLogs(failuresPage);
+    await loadFailureLogs(failuresPage, "");
   } catch (err) {
+    if (deletingVersion === failureDetailVersion) await openFailureLog(name, false);
     toast(err.message || "删除失败", "error");
   }
 }

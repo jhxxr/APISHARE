@@ -18,7 +18,6 @@ function upstreamCost(value) {
 function renderUpstreamMetrics() {
   const overview = upstreamOverviewCache, today = overview?.today, week = overview?.week;
   $("upstreamTotal").textContent = upsCache.length;
-  $("upstreamModelCount").textContent = new Set(upsCache.flatMap((item) => parseAllowlist(item.models))).size;
   $("upstreamProxyCount").textContent = proxiesCache.length;
   $("upActiveNote").textContent = "已启用 " + upsCache.filter((item) => item.enabled).length + " / " + upsCache.length + " 个上游";
   $("upTodayCalls").textContent = today ? number(today.calls) : "—";
@@ -53,6 +52,10 @@ function upstreamIdentity(item) {
   const proxyLabel = keys.length ? item.key_proxy_mode === "individual" ? "按密钥配置代理" : "统一代理 · " + upstreamProxyLabel(item.proxy_id) : item.proxy_id ? upstreamProxyLabel(item.proxy_id) : "";
   return '<div class="upstream-identity">' + providerIcon(item.type, item.base_url) + '<div class="upstream-identity-text"><button class="upstream-name" onclick="openEditUpstream(' + item.id + ')" title="编辑 ' + esc(item.name) + '">' + esc(item.name || "未命名上游") + '</button><span class="upstream-key-line" title="' + esc(item.base_url) + '">' + esc(item.base_url.replace(/^https?:\/\//, "").replace(/\/$/, "")) + ' <span>· ' + esc(keyLabel) + '</span></span><span class="upstream-format">' + esc(upstreamFormatNames[upstreamFormat(item)] || "已移除类型 · " + item.type) + (proxyLabel ? ' · ' + esc(proxyLabel) : '') + '</span></div></div>';
 }
+function showUpstreamFailures(upstream) {
+  const overview = upstreamOverviewCache;
+  return openRelatedLogs({upstream, status: "failed", start: overview?.health_start, end: overview?.updated_at});
+}
 function upstreamHealthHTML(item) {
   const usage = upstreamUsageFor(item), buckets = usage?.health || Array.from({length: 20}, () => ({calls: 0, successes: 0}));
   const calls = buckets.reduce((sum, b) => sum + b.calls, 0), successes = buckets.reduce((sum, b) => sum + b.successes, 0);
@@ -65,7 +68,7 @@ function upstreamHealthHTML(item) {
     const tone = !b.calls ? "empty" : b.successes === b.calls ? "good" : b.successes / b.calls >= .8 ? "mixed" : "bad";
     const time = start ? fmtTime(new Date(start + i * 600000).toISOString()).slice(11, 16) + '–' + fmtTime(new Date(start + (i + 1) * 600000).toISOString()).slice(11, 16) + ' · ' : '';
     return '<span class="' + tone + '" title="' + esc(time + (b.calls ? b.successes + '/' + b.calls + ' 次成功' : '暂无调用')) + '"></span>';
-  }).join("") + '</span><span class="upstream-health-rate">' + rate + '</span></div><span class="badge ' + state + '"' + coolTitle + '>' + status + '</span>' + (item.cooldown_disabled ? '<span class="badge off" title="已禁用网关层错误冷却（号池模式）">免冷却</span>' : '') + (item.fails ? '<small class="upstream-failure-count">连续失败 ' + number(item.fails) + ' 次</small>' : '') + ((!item.healthy && item.enabled) ? ' <button class="text-btn upstream-recover" onclick="recoverUpstream(' + item.id + ', this)" aria-label="恢复 ' + esc(item.name) + '">恢复</button>' : '') + '</div>';
+  }).join("") + '</span><span class="upstream-health-rate">' + rate + '</span></div><span class="badge ' + state + '"' + coolTitle + '>' + status + '</span>' + (item.cooldown_disabled ? '<span class="badge off" title="已禁用网关层错误冷却（号池模式）">免冷却</span>' : '') + (item.fails ? '<small class="upstream-failure-count">连续失败 ' + number(item.fails) + ' 次</small>' : '') + (calls > successes || item.fails ? '<button class="text-btn" onclick="showUpstreamFailures(' + item.id + ')" title="查看健康时段内最终归属该上游的失败请求，不含重试后成功的请求">查看最终失败</button>' : '') + ((!item.healthy && item.enabled) ? ' <button class="text-btn upstream-recover" onclick="recoverUpstream(' + item.id + ', this)" aria-label="恢复 ' + esc(item.name) + '">恢复</button>' : '') + '</div>';
 }
 function upstreamToggle(item) {
   if (!upstreamFormatNames[upstreamFormat(item)]) return '<button class="toggle-btn" role="switch" aria-checked="false" aria-label="渠道类型已移除" title="渠道类型已移除，请编辑为受支持类型或删除" disabled><span></span></button>';

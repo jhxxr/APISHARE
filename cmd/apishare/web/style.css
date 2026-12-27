@@ -243,8 +243,8 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .row-actions .text-btn:hover { background: var(--panel-soft); color: var(--accent); }
 .key-value { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .key-value code { white-space: nowrap; }
-.key-copy, .key-refresh { min-width: 60px; min-height: 44px; padding: 5px 8px; border-radius: 5px; color: var(--text); white-space: nowrap; }
-.key-copy:hover, .key-refresh:hover { background: var(--panel-soft); color: var(--accent); }
+.key-copy { min-width: 60px; min-height: 44px; padding: 5px 8px; border-radius: 5px; color: var(--text); white-space: nowrap; }
+.key-copy:hover { background: var(--panel-soft); color: var(--accent); }
 .badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px; border: 1px solid transparent; border-radius: 5px; font-size: 10px; line-height: 1.5; white-space: nowrap; }
 .badge::before { content: ""; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
 .badge.on { background: var(--green-soft); color: var(--green); border-color: var(--success-border); }
@@ -254,7 +254,20 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .inline-note { display: flex; align-items: flex-start; gap: 8px; padding: 1px 4px; color: var(--muted); font-size: 11px; line-height: 1.8; }
 .inline-note > .icon { width: 15px; height: 15px; margin-top: 2px; }
 .key-fields { grid-template-columns: minmax(180px, 2fr) repeat(2, minmax(90px, 1fr)); }
-.key-model-control { margin-top: 20px; }
+.key-model-control { margin-top: 20px; scroll-margin-top: 82px; }
+.model-scope { display: flex; flex-wrap: wrap; gap: 0 18px; }
+.model-scope label { display: inline-flex; min-height: 42px; gap: 6px; align-items: center; font-size: 12px; cursor: pointer; }
+.model-scope input[type=radio] { margin: 0; width: 16px; height: 16px; min-height: 0; accent-color: var(--accent); }
+.model-scope-actions { flex-wrap: wrap; align-items: center; }
+.model-scope-actions > span { margin-right: auto; font-size: 12px; color: var(--muted); }
+.model-candidate-hint { margin: 10px 0; font-size: 12px; line-height: 1.7; color: var(--muted); }
+#upstreamScopeSummary { white-space: normal; font-size: 12px; text-align: left; }
+#actionDescription { overflow-wrap: anywhere; white-space: pre-line; }
+#actionDialog { max-height: calc(100dvh - 32px); overflow-y: auto; }
+@media (max-width: 600px) {
+  .model-scope-actions > span { flex-basis: 100%; }
+  .model-scope-actions .btn { padding-inline: 10px; }
+}
 .key-model-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
 .key-model-actions button { min-height: 44px; }
 .key-model-actions .muted { font-size: 12px; }
@@ -375,6 +388,29 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 @media (max-width: 600px) { .announcement-fields input:not([type="checkbox"]), .announcement-fields textarea { font-size: 16px; } }
 
 /* Workspace preferences */
+.settings-directory { display: grid; gap: 10px; padding: 16px 20px; }
+.settings-directory h2 { font-size: 14px; font-weight: 600; }
+.settings-directory > div, .settings-drafts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.settings-directory button { padding: 8px 10px; background: var(--panel-soft); color: var(--text); border: 1px solid var(--border); border-radius: 8px; font-size: 12px; min-height: 38px; }
+.settings-directory button:hover, .model-source:hover { color: var(--accent); border-color: var(--accent-border); }
+.settings-directory small { color: var(--amber); margin-left: 6px; font-size: 11px; }
+.settings-directory button.has-changes { background: var(--amber-soft); }
+.settings-drafts { position: sticky; bottom: 12px; z-index: 2; padding: 6px 14px; font-size: 12px; color: var(--amber); border-radius: 10px; border: 1px solid var(--border); background: var(--panel); box-shadow: 0 3px 16px rgb(34 43 52 / 12%); }
+.settings-drafts button { min-height: 36px; }
+#tab-settings .settings-card.has-changes { box-shadow: inset 3px 0 var(--amber); }
+#settingsQuota.has-changes { border-top-color: var(--amber); }
+#settingsQuota.has-changes h3::after { content: " · 未保存"; color: var(--amber); font-weight: 500; }
+#tab-settings [tabindex="-1"] { scroll-margin-top: 18px; }
+#tab-settings button[id^="save"] { scroll-margin-bottom: 130px; }
+#generalScope { font-size: 12px; line-height: 1.7; }
+#modelSourceHint { align-items: center; flex-wrap: wrap; font-size: 12px; }
+@media (max-width: 600px) {
+  .settings-directory { padding: 16px; }
+  .settings-directory > div { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .settings-directory button { padding: 7px; min-height: 42px; }
+  .settings-drafts { gap: 2px 10px; bottom: 4px; }
+  .settings-drafts button { font-size: 11px; }
+}
 .settings-layout { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr); gap: 22px; align-items: start; }
 .settings-card { display: flex; flex-direction: column; gap: 23px; padding: 25px; }
 .section-heading { display: flex; gap: 12px; align-items: center; margin-bottom: 2px; }

@@ -20,7 +20,10 @@ function renderModelChips() {
     chip.append(brand.firstElementChild, text, button); box.append(chip);
   });
   $("editModelInput").placeholder = editProbe.selected.size ? "继续添加模型…" : "输入模型名，按回车添加";
-  $("selectedModelCount").textContent = editProbe.selected.size ? "已添加 " + editProbe.selected.size + " 个模型" : "留空允许全部模型";
+  // Once restricted, removing the last chip must not silently create a wildcard.
+  if (editProbe.selected.size) $("upstreamSelected").checked = true;
+  $("editModelInput").setCustomValidity("");
+  renderUpstreamScope();
   refreshModelSuggestions();
 }
 
@@ -37,8 +40,40 @@ function syncEditModels() {
   renderModelChips(); updateEditorDirty();
 }
 
+function renderUpstreamScope() {
+  const count = editProbe.selected.size;
+  const summary = count ? "已选 " + count + " 个" : $("upstreamAll").checked ? "允许全部" : "请指定模型";
+  $("selectedModelCount").textContent = summary;
+  let aliases = 0;
+  try {
+    aliases = Object.keys(readModelMappingJSON()).filter((name) => !editProbe.selected.has(name)).length;
+  } catch { /* The mapping editor reports invalid drafts separately. */ }
+  $("upstreamScopeSummary").textContent = "模型 · " + summary + (count && aliases ? " + " + aliases + " 个别名" : "");
+}
+
+function validateUpstreamScope() {
+  if ($("upstreamAll").checked || editProbe.selected.size) return true;
+  const field = $("editModelInput");
+  field.setCustomValidity("请添加模型，或明确选择“允许全部”。");
+  jumpEditor("editorModels");
+  field.focus();
+  field.reportValidity();
+  return false;
+}
+
 function initModelEditor() {
   const field = $("editModelInput");
+  $("upstreamAll").addEventListener("change", () => {
+    field.value = "";
+    editProbe.selected.clear();
+    syncEditModels();
+    renderEditProbeList();
+  });
+  $("upstreamSelected").addEventListener("change", () => {
+    renderUpstreamScope();
+    updateEditorDirty();
+    field.focus();
+  });
   field.addEventListener("keydown", (event) => {
     if (event.isComposing || event.keyCode === 229) return;
     if (["Enter", ",", "，"].includes(event.key) && !event.ctrlKey && !event.metaKey) {
@@ -98,6 +133,7 @@ function readModelMappingJSON() {
 }
 
 function setModelMapError(message) {
+  renderUpstreamScope();
   $("modelMapError").textContent = message;
   $("modelMapError").classList.toggle("hidden", !message);
   $("editModelMap").setCustomValidity(modelEditor.mode === "json" ? message : "");

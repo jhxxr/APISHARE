@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -245,8 +246,27 @@ func csvLogCell(value string) string {
 	return value
 }
 
+// Keep the personal console's shared parser and forced key scope unchanged.
+func parseAdminLogQuery(values url.Values) (logQuery, error) {
+	query, err := parseLogQuery(values)
+	if err != nil {
+		return query, err
+	}
+	if values.Get("status") == "success" && slices.Contains(strings.Split(values.Get("features"), ","), "failed") {
+		return query, fmt.Errorf("请求成功与最终失败不能同时筛选")
+	}
+	if id := strings.TrimSpace(values.Get("trace_id")); id != "" {
+		if len(id) > 128 {
+			return query, fmt.Errorf("请求编号过长")
+		}
+		query.Where += " AND trace_id=?"
+		query.Args = append(query.Args, id)
+	}
+	return query, nil
+}
+
 func serveLogQuery(c *gin.Context) {
-	query, err := parseLogQuery(c.Request.URL.Query())
+	query, err := parseAdminLogQuery(c.Request.URL.Query())
 	if err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return

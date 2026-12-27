@@ -68,8 +68,17 @@
 .log-client-details pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #logsTable [data-log-column="tokens"] { width: 135px; }
 #logsTable [data-log-column="performance"] { width: 145px; }
-#logsTable [data-log-column="cost"] { width: 100px; }
-#logsTable [data-log-column="status"] { width: 65px; }
+#logsTable [data-log-column="cost"] { width: 110px; }
+#logsTable [data-log-column="status"] { width: 96px; }
+#logsTable .log-cost { overflow-wrap: anywhere; white-space: normal; }
+.log-active-filters, .log-related { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.log-active-filters { font-size: 12px; color: var(--muted); }
+.log-active-filters button { min-height: 32px; max-width: 100%; padding: 5px 10px; background: var(--accent-soft); border: 1px solid var(--accent-border); border-radius: 14px; color: var(--accent); font-size: 12px; overflow-wrap: anywhere; }
+.log-related button { min-height: 38px; }
+.log-related { margin: -12px 0 12px; }
+#tab-logs .page-heading h1 { white-space: nowrap; }
+#tab-logs .log-heading-actions .btn { margin-top: 0; }
+#tab-logs .log-date-range input[step="1"] { width: 184px; }
 .log-cell-button { display: block; max-width: 100%; padding: 0; min-height: 24px; border: 0; border-radius: 3px; background: transparent; color: var(--text); text-align: left; font-size: 12px; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .log-cell-button:hover { color: var(--accent); }
 #logsTable td > small { display: block; color: var(--muted); font-size: 10px; line-height: 1.6; }
@@ -142,7 +151,28 @@
   #tab-logs .log-heading-actions .btn, #tab-logs .log-search-controls .btn, .log-periods button { min-height: 40px; }
   #tab-logs .log-period-arrow { width: 36px; height: 40px; }
   .log-quick-filters button { min-height: 36px; }
-  #tab-logs #logsTable:has(.table-empty) { min-width: 0 !important; table-layout: auto; }
+  #tab-logs #logsTable { min-width: 0 !important; display: block; }
+  #logsTable thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #logsTable tbody { display: grid; gap: 5px; }
+  #logsTable tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-areas: "status model model" "time duration cost"; gap: 6px 10px; padding: 12px; background: var(--panel); border-radius: 8px; }
+  #tab-logs #logsTable td { display: block; min-width: 0; width: auto; height: auto; padding: 0; }
+  #tab-logs #logsTable td:is([data-log-column="upstream"], [data-log-column="key"], [data-log-column="ip"], [data-log-column="client"], [data-log-column="tokens"]) { display: none; }
+  #logsTable td[colspan] { grid-column: 1 / -1; }
+  #logsTable td[data-log-column="status"] { grid-area: status; }
+  #logsTable td[data-log-column="model"] { grid-area: model; }
+  #logsTable td[data-log-column="time"] { grid-area: time; }
+  #logsTable td[data-log-column="performance"] { grid-area: duration; }
+  #logsTable td[data-log-column="cost"] { grid-area: cost; }
+  #logsTable td[data-log-column="time"]::before { content: "时间"; }
+  #logsTable td[data-log-column="performance"]::before { content: "总耗时"; }
+  #logsTable td[data-log-column="cost"]::before { content: "费用"; }
+  #logsTable td::before { display: block; color: var(--muted); font-size: 11px; }
+  #logsTable .log-status-button { justify-content: flex-start; }
+  #logsTable .log-model, #logsTable .log-status-button { min-height: 38px; }
+  #logsTable .log-model > span:last-child { white-space: normal; overflow-wrap: anywhere; }
+  #logsTable .log-performance > span, #logsTable td[data-log-column="performance"] > small { display: none; }
+  #logsTable .log-cell-button { font-size: 12px; }
+  #logsTable .log-failed-row { box-shadow: inset 3px 0 var(--red); }
   #tab-logs .log-search-controls input { min-height: 40px; }
   .log-columns-menu label { min-height: 40px; }
 }
@@ -154,7 +184,7 @@
   #tab-logs .log-heading-actions .btn { padding-inline: 9px; gap: 5px; }
   .log-date-controls { display: grid; grid-template-columns: 36px minmax(0, 1fr) 36px; width: 100%; gap: 8px; }
   .log-date-range { grid-column: 1 / -1; grid-row: 1; justify-content: space-between; padding: 0 7px; }
-  #tab-logs .log-date-range input { width: calc(50% - 12px); height: 40px; min-height: 40px; font-size: 12px; }
+  #tab-logs .log-date-range input, #tab-logs .log-date-range input[step="1"] { width: calc(50% - 12px); min-width: 0; height: 40px; min-height: 40px; font-size: 12px; }
   .log-periods { grid-column: 2; grid-row: 2; justify-content: center; }
   .log-date-controls > .previous { grid-column: 1; grid-row: 2; }
   .log-date-controls > .log-period-arrow:not(.previous) { grid-column: 3; grid-row: 2; }

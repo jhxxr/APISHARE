@@ -30,12 +30,29 @@ type dashboardHealth struct {
 	P50MS     int64   `json:"p50_ms"`
 }
 
+// The log API uses inclusive seconds, while the aggregate excludes end.Unix().
+type dashboardRequestWindow struct {
+	Start     string `json:"start"`
+	End       string `json:"end"`
+	Calls     int64  `json:"calls"`
+	Successes int64  `json:"successes"`
+}
+
+func requestWindowForLogs(start, end time.Time, totals dashboardWindow) dashboardRequestWindow {
+	return dashboardRequestWindow{
+		Start: start.Format(time.RFC3339), End: end.Add(-time.Second).Format(time.RFC3339),
+		Calls: totals.Calls, Successes: totals.Successes,
+	}
+}
+
 type dashboardKPI struct {
-	RPM      dashboardMetric `json:"rpm"`
-	Cost     dashboardMetric `json:"cost"`
-	Requests dashboardMetric `json:"requests"`
-	Success  dashboardMetric `json:"success"`
-	Health   dashboardHealth `json:"health"`
+	SuccessWindow dashboardRequestWindow `json:"success_window"`
+	ErrorWindow   dashboardRequestWindow `json:"error_window"`
+	RPM           dashboardMetric        `json:"rpm"`
+	Cost          dashboardMetric        `json:"cost"`
+	Requests      dashboardMetric        `json:"requests"`
+	Success       dashboardMetric        `json:"success"`
+	Health        dashboardHealth        `json:"health"`
 }
 
 type dashboardTrend struct {
@@ -474,6 +491,8 @@ func buildDashboard(ctx context.Context, now time.Time) (*dashboardData, error) 
 	result := &dashboardData{
 		GeneratedAt: now.Format(time.RFC3339),
 		KPI: dashboardKPI{
+			SuccessWindow: requestWindowForLogs(last24h, now, recent24),
+			ErrorWindow:   requestWindowForLogs(lastHour, now, lastHourStats),
 			RPM: dashboardMetric{
 				Value:  rpmValue,
 				Change: percentChange(rpmValue, previousRPMValue),

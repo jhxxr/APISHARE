@@ -37,6 +37,7 @@ function renderRequestRedactionPolicy(data) {
   $("requestRedactionSample").value = requestRedactionSample;
   $("requestRedactionStatus").textContent = "已加载全局策略；仅作用于普通 API Key。个人设置独立。";
   $("saveRequestRedaction").disabled = false;
+  updateSettingsDraft("redaction", true);
 }
 
 function renderRequestRedactionReplacements(categories, replacements) {
@@ -87,12 +88,16 @@ async function saveRequestRedactionPolicy() {
   const button = $("saveRequestRedaction");
   try {
     const policy = readRequestRedactionDraft();
+    $("settingsRedaction").inert = true;
     setBusy(button, true, "正在保存…");
     const saved = await api("api/request-processing/redaction", { method: "PUT", body: JSON.stringify(policy) });
     await loadRequestRedactionPolicy();
     toast("请求脱敏策略已保存 · 修订 " + saved.revision);
   } catch (error) { reportError(error, "保存脱敏策略失败"); }
-  finally { if (button) setBusy(button, false); }
+  finally {
+    $("settingsRedaction").inert = false;
+    if (button) { setBusy(button, false); button.disabled = !requestRedactionState; }
+  }
 }
 
 async function dryRunRequestRedaction() {
@@ -118,9 +123,6 @@ $("requestRedactionCategories")?.addEventListener("change", () => {
   const replacements = { ...(policy.replacements || {}) };
   for (const item of document.querySelectorAll("[data-redaction-replacement]")) replacements[item.dataset.redactionReplacement] = item.value;
   renderRequestRedactionReplacements(selected, replacements);
-});
-document.querySelector(".request-redaction-admin")?.addEventListener("input", () => {
-  if (requestRedactionState) $("requestRedactionStatus").textContent = "有未保存修改；试运行使用草稿，保存成功后才生效。";
 });
 $("saveRequestRedaction")?.addEventListener("click", saveRequestRedactionPolicy);
 $("requestRedactionDryRun")?.addEventListener("click", dryRunRequestRedaction);

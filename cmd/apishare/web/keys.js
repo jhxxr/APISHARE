@@ -42,7 +42,7 @@ function initKeyModels() {
       ? '2. 多选要添加的模型 <span class="required">*</span>'
       : isXAuthDefault
         ? '新用户默认可用模型 <span class="optional">可选</span>'
-        : '模型白名单（支持多选添加 / 多选减少） <span class="optional">可选</span>';
+        : '密钥可调用的模型';
     const quotaTitle = isBatch
       ? "3. 新追加模型的额度方式"
       : isXAuthDefault
@@ -54,12 +54,17 @@ function initKeyModels() {
     const sharedLabel = isXAuthDefault ? "默认赠送共享额度" : "共享额度";
     host.innerHTML =
       '<div class="field"><div class="field-label-row"><label id="' + prefix + 'ModelLabel" for="' + prefix + 'ModelInput">' + labelTitle + '</label><small id="' + prefix + 'ModelSummary" aria-live="polite">未绑定模型，无法调用</small></div>' +
+      (isBatch || isXAuthDefault ? "" :
+        '<div class="model-scope" role="radiogroup" aria-label="密钥可调用的模型">' +
+        '<label><input type="radio" id="' + prefix + 'None" name="' + prefix + 'Scope" checked>暂不授权</label>' +
+        '<label><input type="radio" id="' + prefix + 'Selected" name="' + prefix + 'Scope">只授权所选模型</label></div>') +
       '<input id="' + prefix + 'Models" type="hidden">' +
-      '<div id="' + prefix + 'ModelTagInput" class="model-tag-input"><div id="' + prefix + 'ModelChips" class="model-chips" aria-label="模型白名单"></div><input id="' + prefix + 'ModelInput" type="text" placeholder="输入模型名，按回车添加" spellcheck="false" autocomplete="off" list="' + prefix + 'ModelOptions" aria-describedby="' + prefix + 'ModelHint"></div>' +
+      '<div id="' + prefix + 'ModelTagInput" class="model-tag-input"><div id="' + prefix + 'ModelChips" class="model-chips" aria-label="已选模型"></div><input id="' + prefix + 'ModelInput" type="text" placeholder="输入模型名，按回车添加" spellcheck="false" autocomplete="off" list="' + prefix + 'ModelOptions" aria-describedby="' + prefix + 'ModelHint"></div>' +
       '<datalist id="' + prefix + 'ModelOptions"></datalist>' +
-      '<small id="' + prefix + 'ModelHint">' + (isBatch ? "可在下方列表直接勾选多个模型，或输入/粘贴模型名；已有该模型的密钥自动跳过。" : "可在下方列表多选勾选添加或取消勾选减少，也支持回车/逗号/多行粘贴；留空表示不允许调用任何模型。") + '</small></div>' +
+      '<small id="' + prefix + 'ModelHint">' + (isBatch ? "可在下方列表直接勾选多个模型，或输入/粘贴模型名；已有该模型的密钥自动跳过。" : "勾选或输入模型名即可授权，支持回车、逗号或多行粘贴。未选模型时无法调用。") + '</small></div>' +
       '<div class="key-model-actions"><button type="button" class="btn ghost" id="' + prefix + 'LoadModels">获取可用模型</button><button type="button" class="text-btn" id="' + prefix + 'ClearModels">清空已选模型</button></div>' +
       '<p id="' + prefix + 'ModelStatus" class="probe-info" role="status"></p>' +
+      '<p class="model-candidate-hint">候选合并上游目录、启用上游的配置、已有密钥绑定和手填名称，可能多于模型总览。来源状态取自总览，实际调用还受额度、限流和上游响应影响。</p>' +
       '<div id="' + prefix + 'ModelPicker" class="model-picker hidden"><div class="model-picker-toolbar"><div id="' + prefix + 'ModelFilterTabs" class="key-model-filter-tabs" role="group" aria-label="模型筛选"></div><label class="search-field"><span class="sr-only">搜索可用模型</span><input id="' + prefix + 'ModelSearch" placeholder="搜索模型名称…"></label><button type="button" class="text-btn" id="' + prefix + 'SelectAllModels">多选添加当前</button><button type="button" class="text-btn" id="' + prefix + 'DeselectModels">多选减少当前</button></div><div id="' + prefix + 'ModelList" class="probe-box"></div></div>' +
       '<section id="' + prefix + 'QuotaSection" class="key-quota-control" aria-labelledby="' + prefix + 'QuotaHeading"><h3 id="' + prefix + 'QuotaHeading">' + quotaTitle + '</h3><p id="' + prefix + 'QuotaDesc" class="quota-hint">' + quotaDesc + '</p>' +
       '<label class="field key-shared-quota ' + (isBatch ? "hidden" : "") + '"><span>' + sharedLabel + ' <span class="field-unit">USD</span></span><input id="' + prefix + 'Quota" type="number" min="0" step="0.01" value="' + (isXAuthDefault ? "5" : "0") + '" ' + (isBatch ? "disabled" : "required") + ' aria-describedby="' + prefix + 'SharedUsage"><small id="' + prefix + 'SharedUsage">' + (isXAuthDefault ? "0 表示不限额度" : "已使用 $0.00") + '</small></label>' +
@@ -68,6 +73,10 @@ function initKeyModels() {
       (isBatch ? '<div id="keyBatchRemoveNote" class="inline-note key-batch-remove-note hidden">' + icon("info") + '<span>批量减少模式：仅从目标密钥中移除上方所选模型及其独立额度配置；未绑定该模型的密钥会自动跳过，不影响共享额度与其他已绑定模型。</span></div>' : "");
 
     initKeyModelTagInput(prefix);
+    if (!isBatch && !isXAuthDefault) {
+      $(prefix + "None").addEventListener("change", () => $(prefix + "ClearModels").click());
+      $(prefix + "Selected").addEventListener("change", () => chooseKeyModels(prefix));
+    }
     $(prefix + "ModelSearch").addEventListener("input", () => renderKeyModelPicker(prefix));
     $(prefix + "LoadModels").addEventListener("click", () => loadKeyModelOptions(prefix, false));
     $(prefix + "SelectAllModels").addEventListener("click", () => {
@@ -191,6 +200,26 @@ function clearKeyModelError(prefix) {
   $(prefix + "ModelsError")?.classList.add("hidden");
 }
 
+function chooseKeyModels(prefix) {
+  $(prefix + "Selected").checked = true;
+  $(prefix + "ModelInput").focus({preventScroll: true});
+  $(prefix + "ModelControl").scrollIntoView({block: "start", behavior: motionBehavior()});
+}
+
+function renderKeyScope(prefix) {
+  const field = $(prefix + "ScopeSummary");
+  if (!field) return;
+  const models = parseAllowlist($(prefix + "Models").value);
+  const count = models.length;
+  $(prefix + (count ? "Selected" : "None")).checked = true;
+  const available = models.filter((model) => availableModelNames.has(model)).length;
+  field.textContent = count ? "已选 " + count + " 个 · " + (modelOverviewCache ? available + " 个有可用来源" : "来源待确认") : "暂不授权 · 无法调用模型";
+  if (prefix === "key") {
+    $("keyChooseModels").classList.toggle("hidden", count > 0);
+    if (!$("keyCreate").disabled) $("keyCreate").textContent = count ? "创建密钥" : "创建暂不可用的密钥";
+  }
+}
+
 function keyModelSummary(prefix, selected) {
   if (prefix === "keyBatch") {
     if (batchKeyModelAction === "remove") {
@@ -198,7 +227,7 @@ function keyModelSummary(prefix, selected) {
     }
     return selected.size ? "待添加 " + selected.size + " 个模型（已有跳过）" : "请勾选或输入要添加的模型";
   }
-  return selected.size ? "已添加 " + selected.size + " 个模型" : "未绑定模型，无法调用";
+  return selected.size ? "已选 " + selected.size + " 个模型" : "暂不授权";
 }
 
 function commitKeyModelInput(prefix) {
@@ -279,6 +308,7 @@ function renderKeyModelChips(prefix) {
     $(prefix + "ModelInput").placeholder = selected.length ? "继续添加模型…" : "输入模型名，按回车添加（或在下方多选勾选）";
   }
   $(prefix + "ModelSummary").textContent = keyModelSummary(prefix, new Set(selected));
+  renderKeyScope(prefix);
   const allowed = new Set(selected);
   $(prefix + "ModelList").querySelectorAll("input[data-model]").forEach((checkbox) => { checkbox.checked = allowed.has(checkbox.dataset.model); });
 }
@@ -373,7 +403,7 @@ function renderKeyModelPicker(prefix) {
         }
       }
     } else {
-      badgeHTML = '<span class="key-model-bind-stat ' + (checked ? "is-bound" : "") + '">' + (checked ? "已添加" : "可添加") + '</span>';
+      badgeHTML = '<span data-source-state class="key-model-bind-stat ' + (availableModelNames.has(model) ? "is-bound" : "") + '">' + modelAvailability(model) + '</span>';
     }
     return '<label class="key-model-option ' + (checked ? "is-checked" : "") + '"><input type="checkbox" data-model="' + esc(model) + '" ' + (checked ? "checked" : "") + '>' + modelLabel(model) + badgeHTML + '</label>';
   }).join("") || '<span class="muted">' + (isBatchRemove && state.filter === "bound" ? "当前目标密钥暂未绑定匹配的模型，可切换至「全部」或选择其他密钥。" : "没有匹配的模型，可点击「获取可用模型」或在上方直接输入。") + '</span>';
@@ -397,6 +427,7 @@ function keyQuotaDraft(prefix, model) {
 }
 
 function renderKeyQuotaRows(prefix) {
+  if (prefix === "xauthDefault" && settingsReady) updateSettingsDraft("general");
   const models = parseAllowlist($(prefix + "Models").value);
   const sharedCount = models.filter((model) => !keyQuotaDraft(prefix, model).independent).length;
   const isBatch = prefix === "keyBatch";
@@ -489,6 +520,7 @@ function ensureKeyModelOptionsLoaded(prefix) {
     $(prefix + "ModelPicker").classList.remove("hidden");
     renderKeyModelPicker(prefix);
   }
+  if (prefix !== "keyBatch" && state.loadedOnce) loadModelOverview(true);
   if (!state.loadedOnce && !state.controller) {
     loadKeyModelOptions(prefix, true);
   }
@@ -502,7 +534,7 @@ async function loadKeyModelOptions(prefix, silent = false) {
   const status = $(prefix + "ModelStatus");
   if (!silent) {
     status.className = "probe-info";
-    status.textContent = "正在获取启用上游的可用模型…";
+    status.textContent = "正在获取启用上游的模型目录…";
   }
   try {
     const result = await api("api/keys/models", { signal: state.controller.signal });
@@ -519,7 +551,7 @@ async function loadKeyModelOptions(prefix, silent = false) {
     $(prefix + "ModelOptions").innerHTML = candidates.map((model) => '<option value="' + esc(model) + '"></option>').join("");
     $(prefix + "ModelPicker").classList.toggle("hidden", !candidates.length && prefix !== "keyBatch");
     if (!silent) {
-      status.textContent = state.models.length ? "已获取 " + state.models.length + " 个上游可用模型，可直接多选勾选。" : "上游尚未提供可用模型，可手动填写模型 ID。";
+      status.textContent = state.models.length ? "已获取 " + state.models.length + " 个上游目录模型，候选还包括配置和历史绑定。" : "上游目录为空，可手动填写模型 ID。";
     }
     renderKeyModelPicker(prefix);
   } catch (error) {
@@ -531,6 +563,7 @@ async function loadKeyModelOptions(prefix, silent = false) {
   } finally {
     if (generation === state.generation) {
       state.controller = null;
+      if (prefix !== "keyBatch") loadModelOverview(true);
       if (!silent) setBusy($(prefix + "LoadModels"), false);
     }
   }
@@ -691,6 +724,7 @@ function syncKeySelectionUI() {
   const bar = $("keyBulkBar");
   if (bar) {
     bar.classList.toggle("hidden", selectedKeyIDs.size === 0);
+    $("batchRegenerateKeys").classList.toggle("hidden", selectedKeyIDs.size < 2);
     $("keySelectedCount").textContent = "已选择 " + selectedKeyIDs.size + " 个密钥";
   }
   if ($("keyBatchModelsDialog")?.open) {
