@@ -66,7 +66,6 @@
 .admin-console .pool-account-inspector {inset:16px 16px 16px auto;width:min(620px,calc(100vw - 32px));height:calc(100dvh - 32px);max-height:none;max-width:calc(100vw - 32px);margin:0;padding:0;border:1px solid var(--border);border-radius:22px;background:var(--panel);color:var(--text);box-shadow:0 18px 70px rgb(25 35 50 / 16%);overflow:auto}
 .pool-account-inspector::backdrop {background:rgb(25 35 50 / 12%);backdrop-filter:blur(2px)}
 .pool-account-inspector .pool-uptime-detail {border:0;border-radius:0;margin:0;padding:24px}
-.pool-account-inspector .pool-kicker {font-size:9px;margin-bottom:6px}
 .pool-account-inspector .pool-uptime-detail-heading .icon-btn {min-width:40px;min-height:40px}
 .pool-account-inspector .pool-detail-tabs {margin-top:20px}
 .pool-account-inspector .pool-detail-tabs button {font-size:11px}

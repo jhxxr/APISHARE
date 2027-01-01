@@ -37,6 +37,7 @@ async function loadPricing(preserveDrafts = false) {
     }
     renderPricingStatus(result.auto_pricing);
     renderPricingTable();
+    saveConsoleView("pricing");
     document.querySelectorAll("[data-pricing-ready]").forEach((button) => { button.disabled = false; });
     stampRefresh();
     return true;
@@ -54,7 +55,7 @@ function renderPricingTable() {
   const all = pricingCatalog.models || [];
   const filtered = all.filter((row) => (!query || (row.model + " " + row.pricing_model).toLowerCase().includes(query)) && (!source || row.source === source) && (scope !== "connected" || row.connected));
   const pages = Math.max(1, Math.ceil(filtered.length / pricingPageSize));
-  pricingPage = Math.min(pricingPage, pages);
+  pricingPage = Math.max(1, Math.min(pricingPage, pages));
   const start = (pricingPage - 1) * pricingPageSize;
   $("pricingTotal").textContent = number(filtered.length);
   $("pricingPageInfo").textContent = filtered.length ? (start + 1) + "–" + Math.min(start + pricingPageSize, filtered.length) + " / " + number(filtered.length) : "0 个模型";
@@ -66,13 +67,14 @@ function renderPricingTable() {
   $("pricingLoadingNote").classList.toggle("hidden", !pricingCatalog.models_loading);
   $("pricingTableBody").innerHTML = filtered.slice(start, start + pricingPageSize).map((row) => {
     const price = row.price, model = row.model;
-    const name = model === "default" ? '<strong>默认兜底价格</strong><small>未匹配单价的模型使用此价格</small>' : modelLabel(model) + (row.connected ? '<small>本站已接入</small>' : "") + (row.pricing_model && row.pricing_model !== model && row.pricing_model !== "default" ? '<small>按 ' + esc(row.pricing_model) + ' 计价</small>' : "");
+    const name = model === "default" ? '<strong>默认价格</strong><small>用于未匹配单价的模型</small>' : modelLabel(model) + (row.connected ? '<small>本站已接入</small>' : "") + (row.pricing_model && row.pricing_model !== model && row.pricing_model !== "default" ? '<small>按 ' + esc(row.pricing_model) + ' 计价</small>' : "");
     const reset = row.override && model !== "default" ? '<button type="button" class="text-btn" data-pricing-reset="' + esc(model) + '">恢复自动</button>' : "";
     const rates = row.variants?.length ? ["依上游", "依上游", "依上游", "依上游"] : [price.in, price.out, price.cache_read ?? price.in, price.cache_write ?? price.in].map(pricingRate);
     return '<tr><td class="pricing-model-cell">' + name + '</td>' + rates.map((rate) => '<td class="pricing-rate">' + rate + '</td>').join("") + '<td><span class="pricing-source pricing-source-' + esc(row.source) + '">' + esc(pricingSourceNames[row.source] || row.source) + '</span></td><td><div class="pricing-row-actions"><button type="button" class="btn mini ghost" data-pricing-edit="' + esc(model) + '">' + icon("edit") + ' 编辑</button>' + reset + '</div></td></tr>';
-  }).join("") || '<tr><td colspan="7" class="table-message">没有匹配的模型。可以调整筛选，或点击「添加定价」设置模型单价。</td></tr>';
+  }).join("") || '<tr><td colspan="7" class="table-message">没有匹配的模型，请调整筛选条件。</td></tr>';
+  labelTableCells("pricingTable");
 }
-function changePricingPage(delta) { pricingPage += delta; renderPricingTable(); }
+function changePricingPage(delta) { pricingPage += delta; renderPricingTable(); saveConsoleView("pricing"); }
 
 async function lookupPrice() {
   const model = $("lookupModel").value.trim();

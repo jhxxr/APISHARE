@@ -2,6 +2,7 @@
   "use strict";
   const $ = (id) => document.getElementById(id);
   const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+  const view = window.APIShareView;
   const snapshots = new Map();
   const providerNames = { openai:"OpenAI", google:"Google", anthropic:"Anthropic", xai:"xAI", deepseek:"DeepSeek", alibaba:"Alibaba", moonshot:"Moonshot", meta:"Meta", mistral:"Mistral", nvidia:"NVIDIA" };
   const provider = (name) => providerNames[String(name).toLowerCase()] || name || "未标注提供方";
@@ -17,6 +18,17 @@
       ? '<span class="arena-site-badge is-version-mismatch" title="' + esc(m.site_match_note || '本站为不同日期版本，不套用此分数') + '">本站版本不同</span>'
       : '<span class="arena-unmarked">—</span>';
   const normalizeQuery = (value) => String(value).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
+  const initial = view?.read();
+  let initialFamily = initial?.get("family");
+  if (initial) {
+    view.select($("rankingBoard"), initial.get("board"));
+    view.select($("rankingPageSize"), initial.get("size"));
+    $("rankingSearch").value = initial.get("q") || "";
+    scope = initial.get("scope") === "site" ? "site" : "";
+    currentPage = view.page(initial.get("page"));
+    view.rows($("rankingList"), ".ranking-row", "[data-model-index]");
+  }
 
   function fitTableHeight() {
     const area = $("rankingTableScroll");
@@ -40,6 +52,11 @@
     if (!snapshot) return;
     const rows = filteredRows(), size = [25,50,100].includes(Number($("rankingPageSize").value)) ? Number($("rankingPageSize").value) : 25;
     const pages = Math.max(1, Math.ceil(rows.length / size)); currentPage = Math.max(1, Math.min(currentPage, pages));
+    view?.write({
+      board: snapshot.board === "text" ? "" : snapshot.board,
+      q: $("rankingSearch").value.trim(), family: $("rankingFamily").value, scope,
+      size: size === 25 ? "" : size, page: currentPage > 1 && currentPage,
+    });
     const start = (currentPage - 1) * size, visible = rows.slice(start, start + size);
     $("rankingModelCount").textContent = count(snapshot.models.length);
     $("rankingSiteCount").textContent = count(snapshot.models.filter(m => m.site_available).length);
@@ -47,24 +64,26 @@
     boardTabs.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.board === snapshot.board)));
     $("rankingBoardLabel").textContent = snapshot.board_label;
     $("rankingScoreHeading").textContent = snapshot.score_label; $("rankingSampleHeading").textContent = snapshot.sample_label;
-    $("rankingPublication").textContent = snapshot.published_at ? "源榜 " + snapshot.published_at : "尚无官方快照";
+    $("rankingPublication").textContent = snapshot.published_at ? "源榜 " + snapshot.published_at : "暂无源榜日期";
     const fetched = new Date(snapshot.fetched_at);
-    $("rankingUpdatedAt").textContent = Number.isNaN(fetched.getTime()) ? "等待每日同步" : "本地同步 " + fetched.toLocaleString("zh-CN", {timeZone:"Asia/Shanghai",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+    $("rankingUpdatedAt").textContent = Number.isNaN(fetched.getTime()) ? "等待每日同步" : "同步于 " + fetched.toLocaleString("zh-CN", {timeZone:"Asia/Shanghai",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
     const notices = [];
-    if (snapshot.loading) notices.push("后台正在同步官方数据，当前显示本地缓存。");
-    if (snapshot.stale) notices.push(snapshot.models.length ? "当前为上次成功同步的快照，请留意源榜日期。" : "官方快照尚未同步成功，等待下次每日同步。");
+    if (snapshot.loading && snapshot.models.length) notices.push("正在更新榜单，暂时显示上次数据。");
+    if (snapshot.stale && snapshot.models.length && !snapshot.loading) notices.push("同步延迟，当前显示上次数据。");
     if (snapshot.models_loading) notices.push("本站模型目录尚在补全，部分接入标记可能暂未显示。");
     $("rankingLoadingNote").textContent = notices.join(" "); $("rankingLoadingNote").classList.toggle("hidden", !notices.length);
     $("rankingList").innerHTML = visible.map(({model:m,index}) => {
       const interval = m.rating_lower != null && m.rating_upper != null ? score(m.rating_lower) + " – " + score(m.rating_upper) : "—";
-      return '<tr class="ranking-row' + (m.site_available ? ' is-connected' : '') + '"><td class="arena-col-rank"><span class="ranking-position' + (m.rank <= 3 ? ' is-leading' : '') + '" aria-label="源榜第 ' + m.rank + ' 名">' + m.rank + '</span></td>'
+      return '<tr class="ranking-row"><td class="arena-col-rank"><span class="ranking-position" aria-label="源榜第 ' + m.rank + ' 名">' + m.rank + '</span></td>'
         + '<td class="arena-col-model"><button type="button" class="arena-model-button" data-model-index="' + index + '" title="查看 ' + esc(m.model) + ' 的原始数据">' + modelLabel(m) + '<svg class="arena-detail-cue" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button><div class="arena-model-meta"><span>' + esc(provider(m.family)) + '</span><span class="arena-license">' + esc(m.license || "") + '</span>' + (m.site_available || m.related_site_models?.length ? '<span class="arena-mobile-badge">' + badge(m) + '</span>' : '') + '</div></td>'
         + '<td class="arena-col-score arena-score-value">' + score(m.score) + '</td><td class="arena-col-interval arena-interval-value">' + interval + '</td><td class="arena-col-votes" title="' + count(m.votes) + '">' + sampleCount(m.votes) + '</td><td class="arena-col-site">' + badge(m) + '</td></tr>';
     }).join("");
-    $("rankingEmpty").classList.toggle("hidden", rows.length > 0);
-    $("rankingEmpty").querySelector("h3").textContent = snapshot.models.length ? "没有匹配的模型" : "暂无官方榜单缓存";
-    $("rankingEmpty").querySelector("p").textContent = snapshot.models.length ? "尝试其他关键词、提供方，或取消接入范围筛选。" : "等待后台每日同步。没有真实数据时，不生成推断排名。";
-    $("rankingResultCount").textContent = rows.length ? "显示 " + (start + 1) + "–" + Math.min(start + size, rows.length) + " / " + rows.length + " 个模型" + (rows.length !== snapshot.models.length ? " · 全榜 " + snapshot.models.length : "") : "0 个匹配模型";
+    const pending = !snapshot.models.length && snapshot.loading;
+    $("rankingEmpty").classList.toggle("hidden", rows.length > 0 || pending);
+    if (pending) $("rankingList").innerHTML = '<tr><td colspan="6" class="arena-table-placeholder">正在同步榜单…</td></tr>';
+    $("rankingEmpty").querySelector("h3").textContent = snapshot.models.length ? "没有匹配的模型" : "暂无榜单数据";
+    $("rankingEmpty").querySelector("p").textContent = snapshot.models.length ? "尝试其他关键词、提供方，或取消接入范围筛选。" : "请在下次同步后查看。";
+    $("rankingResultCount").textContent = pending ? "正在同步…" : rows.length ? "显示 " + (start + 1) + "–" + Math.min(start + size, rows.length) + " / " + rows.length + " 个模型" + (rows.length !== snapshot.models.length ? " · 全榜 " + snapshot.models.length : "") : "0 个匹配模型";
     $("rankingPage").innerHTML = Array.from({length:pages}, (_,i) => '<option value="' + (i + 1) + '">' + (i + 1) + ' / ' + pages + '</option>').join("");
     $("rankingPage").value = String(currentPage); $("rankingPage").disabled = pages === 1;
     $("rankingPrev").disabled = currentPage <= 1; $("rankingNext").disabled = currentPage >= pages;
@@ -77,7 +96,8 @@
 
   function showBoard(data) {
     snapshot = data;
-    const selectedFamily = $("rankingFamily").value;
+    const selectedFamily = initialFamily || $("rankingFamily").value;
+    initialFamily = null;
     const families = [...new Set(data.models.map(m => m.family).filter(Boolean))].sort((a,b) => provider(a).localeCompare(provider(b), "en"));
     $("rankingFamily").innerHTML = '<option value="">全部提供方</option>' + families.map(f => '<option value="' + esc(f) + '">' + esc(provider(f)) + '</option>').join("");
     $("rankingFamily").value = families.includes(selectedFamily) ? selectedFamily : ""; render();
@@ -107,10 +127,12 @@
     boardTabs.forEach(tab => tab.setAttribute("aria-pressed", String(tab.dataset.board === board)));
     if (snapshot) showBoard(snapshot); else {
       $("rankingUnranked").classList.add("hidden"); $("rankingUnrankedList").innerHTML = ""; $("rankingUnrankedCount").textContent = "0";
-      $("rankingList").innerHTML = '<tr><td colspan="6" class="arena-table-placeholder">正在读取所选榜单的本地缓存…</td></tr>';
+      $("rankingList").innerHTML = '<tr><td colspan="6" class="arena-table-placeholder">正在加载榜单…</td></tr>';
       $("rankingEmpty").classList.add("hidden"); $("rankingModelCount").textContent = $("rankingSiteCount").textContent = "—";
-      $("rankingPublication").textContent = "正在读取源数据日期…"; $("rankingBoardLabel").textContent = "读取榜单中…"; $("rankingResultCount").textContent = "正在读取…";
-      $("rankingPrev").disabled = $("rankingNext").disabled = true;
+      $("rankingPublication").textContent = ""; $("rankingBoardLabel").textContent = "正在加载…"; $("rankingResultCount").textContent = "正在读取…";
+      $("rankingPrev").disabled = $("rankingNext").disabled = $("rankingPage").disabled = true;
+      $("rankingUpdatedAt").textContent = "";
+      $("rankingLoadingNote").classList.add("hidden");
     }
     $("rankingError").classList.add("hidden"); $("rankingList").setAttribute("aria-busy", "true");
     const timeout = setTimeout(() => controller.abort(), 15000);
@@ -123,12 +145,17 @@
       snapshots.set(board,data); showBoard(data);
     } catch {
       if (version !== requestVersion) return;
-      $("rankingError").textContent = snapshot ? "页面更新失败，保留已显示的缓存数据；外部数据仍按每日计划同步。" : "暂时无法读取本地榜单缓存，请点击“更新页面”重试。";
+      $("rankingError").textContent = snapshot ? "刷新失败，保留已显示的榜单。" : "无法加载榜单，请刷新重试。";
       $("rankingError").classList.remove("hidden");
-      if (!snapshot) { $("rankingList").innerHTML = ""; $("rankingEmpty").classList.remove("hidden"); $("rankingEmpty").querySelector("h3").textContent = "暂时无法读取榜单"; $("rankingEmpty").querySelector("p").textContent = "请稍后重试，不会显示推断排名。"; $("rankingResultCount").textContent = "读取失败 · 可重试"; }
+      if (!snapshot) {
+        $("rankingList").innerHTML = "";
+        $("rankingBoardLabel").textContent = $("rankingBoard").selectedOptions[0].textContent;
+        $("rankingPublication").textContent = "";
+        $("rankingResultCount").textContent = "加载失败";
+      }
     } finally {
       clearTimeout(timeout);
-      if (version === requestVersion) { activeController = null; button.disabled = false; button.querySelector("span").textContent = "更新页面"; $("rankingList").setAttribute("aria-busy", "false"); }
+      if (version === requestVersion) { activeController = null; button.disabled = false; button.querySelector("span").textContent = "刷新"; $("rankingList").setAttribute("aria-busy", "false"); }
     }
   }
 
@@ -138,9 +165,12 @@
   $("rankingBoard").addEventListener("change", () => { currentPage = 1; $("rankingTableScroll").scrollTop = 0; return refresh(); });
   boardTabs.forEach(tab => tab.addEventListener("click", () => { $("rankingBoard").value = tab.dataset.board; currentPage = 1; $("rankingTableScroll").scrollTop = 0; return refresh(); }));
   $("rankingRefresh").addEventListener("click", refresh);
-  $("rankingClear").addEventListener("click", () => { $("rankingSearch").value = $("rankingFamily").value = ""; scope = ""; resetPage(); });
+  $("rankingClear").addEventListener("click", () => { $("rankingSearch").value = $("rankingFamily").value = ""; scope = ""; initialFamily = null; resetPage(); });
   $("rankingPageSize").addEventListener("change", resetPage); $("rankingPrev").addEventListener("click", () => movePage(currentPage - 1)); $("rankingNext").addEventListener("click", () => movePage(currentPage + 1)); $("rankingPage").addEventListener("change", () => movePage(Number($("rankingPage").value) || 1));
-  $("rankingList").addEventListener("click", event => { const target = event.target.closest("[data-model-index]"); if (target) openDetail(Number(target.dataset.modelIndex)); });
+  $("rankingList").addEventListener("click", event => {
+    const target = event.target.closest("[data-model-index]");
+    if (target && (event.detail === 0 || !window.getSelection?.()?.toString())) openDetail(Number(target.dataset.modelIndex));
+  });
   $("rankingDetailClose").addEventListener("click", () => $("rankingDetail").close());
   $("rankingDetailContent").addEventListener("click", async event => {
     const target = event.target.closest("[data-copy-index]"); if (!target) return;

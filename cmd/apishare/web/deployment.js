@@ -21,22 +21,19 @@ function renderDeploymentPreview() {
   const pending = changed || !!deploymentConfig?.setup_required;
   $("deploymentOrigin").textContent = location.origin;
   $("deploymentPreviewPath").textContent = path ? "/" + path + "/" : "/你的后台路径/";
-  $("deploymentPreviewStatus").textContent = invalid ? "请填写有效的后台路径" : pending ? "预览地址 · 保存后生效" : "当前后台入口";
+  $("deploymentPreviewStatus").textContent = invalid ? "请填写有效的后台路径" : pending ? "保存后生效" : "当前后台入口";
   $("deploymentPreviewStatus").classList.toggle("pending", pending && !invalid);
   $("deploymentPreviewStatus").classList.toggle("invalid", !!invalid);
   $("deploymentCopy").disabled = !!invalid || !deploymentConfig;
 }
 function renderDeploymentState() {
   const initial = deploymentConfig.setup_required;
-  $("deploymentTitle").textContent = initial ? "完成部署配置" : "部署配置";
-  $("deploymentDescription").textContent = initial ? "两项基础设置，让你的 API 工作空间准备就绪。" : "管理登录密码与后台入口，保存后立即生效。";
-  $("deploymentWelcome").classList.toggle("hidden", !initial);
-  $("deploymentPasswordHint").textContent = initial ? "为管理后台设置一个新的登录密码。" : "更新登录密码；只修改路径时，新密码可以留空。";
+  $("deploymentTitle").textContent = initial ? "设置管理后台" : "部署配置";
   if ($("deploymentCurrentLabel")) $("deploymentCurrentLabel").textContent = "当前管理员密码";
   $("deploymentNewPassword").required = initial;
   if ($("deploymentCurrentPassword")) $("deploymentCurrentPassword").required = !initial;
   $("deploymentConfirmPassword").required = initial || !!$("deploymentNewPassword").value;
-  $("deploymentSave").innerHTML = icon("check") + "<span>" + (initial ? "完成配置并进入后台" : "保存配置") + "</span>";
+  $("deploymentSave").innerHTML = icon("check") + "<span>" + (initial ? "保存并进入后台" : "保存配置") + "</span>";
   renderDeploymentPreview();
 }
 async function loadDeployment() {

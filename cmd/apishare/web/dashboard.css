@@ -9,9 +9,6 @@
   gap: 16px;
 }
 .dashboard-panel .dashboard-heading { margin-bottom: 0; padding: 0 0 2px; }
-.dashboard-heading .heading-actions { gap: 10px; }
-.dashboard-heading .btn.ghost { background: var(--panel); border-color: var(--border); }
-.dashboard-heading .btn.ghost .icon { width: 15px; height: 15px; }
 
 /* KPI row */
 .dash-kpi-grid {
@@ -22,7 +19,7 @@
 .dash-kpi {
   position: relative;
   min-width: 0;
-  min-height: 150px;
+  min-height: 128px;
   padding: 17px 18px 15px;
   overflow: hidden;
   background: var(--panel);
@@ -31,7 +28,7 @@
 }
 .dash-kpi-head { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .dash-kpi-head .icon { width: 15px; height: 15px; }
-.dash-kpi-main { display: flex; align-items: baseline; gap: 3px; margin-top: 27px; }
+.dash-kpi-main { display: flex; align-items: baseline; gap: 3px; margin-top: 16px; }
 .dash-kpi-main strong {
   font-size: 30px;
   font-weight: 650;
@@ -218,7 +215,7 @@
   .dash-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 10px; }
   .dashboard-panel .dash-health { grid-column: span 2; }
   .dash-health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .dash-kpi { min-height: 142px; padding: 15px 14px 13px; }
+  .dash-kpi { min-height: 124px; padding: 15px 14px 13px; }
   .dash-kpi-main strong { font-size: 26px; }
   .dash-kpi-spark { width: 32%; right: 10px; bottom: 14px; }
   .dash-rank-grid { grid-template-columns: minmax(0, 1fr); }
@@ -233,11 +230,11 @@
   .dash-recent .table-wrap { overflow-x: auto; }
 }
 @media (max-width: 480px) {
-  .dash-kpi-grid { grid-template-columns: minmax(0, 1fr) !important; }
-  .dashboard-panel .dash-health { grid-column: auto; }
-  .dash-kpi { min-height: 132px; }
-  .dash-kpi-main { margin-top: 22px; }
-  .dash-kpi-spark { width: 34%; }
+  .dash-kpi { min-height: 108px; padding: 12px; }
+  .dash-kpi-main { margin-top: 12px; }
+  .dash-kpi-main strong { font-size: 21px; overflow-wrap: anywhere; }
+  .dash-kpi-spark { display: none; }
+  .dash-health-grid { margin-top: 8px; }
   .dash-card-head { gap: 8px; }
   .dash-tabs button { padding-inline: 10px; }
   .dash-segmented button { padding-inline: 10px; }

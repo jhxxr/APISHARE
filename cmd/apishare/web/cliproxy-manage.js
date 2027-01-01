@@ -2,6 +2,7 @@
 const poolManagement={selected:new Set(),report:[],busy:false,cancel:false,retry:null,view:"accounts",routing:null,jobID:null,jobs:[],jobTimer:null,serverBusy:false};
 function setPoolWorkspace(view) {
   poolManagement.view=["accounts","authorization","routing"].includes(view)?view:"accounts";
+  savePoolView();
   document.querySelectorAll("[data-pool-workspace]").forEach(node=>{
     const active=node.dataset.poolWorkspace===poolManagement.view;
     node.setAttribute("aria-pressed",String(active));

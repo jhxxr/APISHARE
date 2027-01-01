@@ -3,12 +3,13 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f5f7fc">
-  <meta name="description" content="浏览 Arena 官方完整模型榜单，搜索、分页和筛选本站已接入模型；保留原始评分与排名，每日同步。">
+  <meta name="description" content="浏览 Arena 官方模型榜单，搜索、分页和筛选本站已接入模型；保留原始评分与排名，每日同步。">
   <title>模型排行 · {{PUBLIC_TITLE}}</title>
   <link rel="icon" type="{{SITE_ICON_TYPE}}" href="{{SITE_ICON_FAVICON}}">
   <link rel="apple-touch-icon" type="{{SITE_ICON_TYPE}}" href="{{SITE_ICON_TOUCH}}">
   <link rel="stylesheet" href="/public/static/theme.css">
   <link rel="stylesheet" href="/public/static/home.css"><link rel="stylesheet" href="/public/static/model-icons.css"><link rel="stylesheet" href="/public/static/rankings.css">
+  <script src="/public/static/view.js" defer></script>
   <script src="/public/static/clipboard.js" defer></script><script src="/public/static/model-icons.js" defer></script><script src="/public/static/rankings.js" defer></script>
 </head>
 <body class="rankings-page">
@@ -20,11 +21,11 @@
     <symbol id="rank-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
   </svg>
   <div class="arena-shell">
-    <header class="arena-nav"><a class="arena-brand" href="/"><img src="{{SITE_ICON_LOGO}}" width="32" height="32" alt=""><span>{{SITE_TITLE}}</span><span class="arena-nav-divider">/</span><span class="arena-nav-label">模型排行</span></a><a class="arena-back" href="/"><svg class="icon" aria-hidden="true"><use href="#rank-arrow"/></svg>返回首页</a></header>
+    <header class="arena-nav"><a class="arena-brand" href="/"><img src="{{SITE_ICON_LOGO}}" width="32" height="32" alt=""><span>{{SITE_TITLE}}</span></a><a class="arena-back" href="/"><svg class="icon" aria-hidden="true"><use href="#rank-arrow"/></svg>返回首页</a></header>
     <main>
       <section class="arena-heading" aria-labelledby="rankingTitle">
-        <div><p class="arena-kicker">ARENA LEADERBOARD</p><h1 id="rankingTitle">模型排行榜<span class="arena-heading-tag">官方数据</span></h1><p>全量榜单，原始名次。找到模型，再看它是否已在本站接入。</p></div>
-        <div class="arena-update"><span>每天 04:00 · 北京时间同步</span><a id="rankingSourceLink" href="https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset" target="_blank" rel="noopener noreferrer">查看数据来源 ↗</a></div>
+        <div><h1 id="rankingTitle">模型排行</h1></div>
+        <div class="arena-update"><span>每天北京时间 04:00 同步</span><a id="rankingSourceLink" href="https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset" target="_blank" rel="noopener noreferrer">Arena 数据来源 ↗</a></div>
       </section>
       <section id="rankings" class="arena-workspace" aria-labelledby="boardTitle" tabindex="-1">
         <h2 id="boardTitle" class="arena-visually-hidden">完整模型榜单</h2>
@@ -40,13 +41,13 @@
             <label class="arena-provider"><span class="arena-visually-hidden">模型提供方</span><select id="rankingFamily"><option value="">全部提供方</option></select></label>
             <div class="arena-scope" role="group" aria-label="接入范围"><button id="rankingScopeAll" type="button" aria-pressed="true">全部<span id="rankingModelCount">—</span></button><button id="rankingScopeSite" type="button" aria-pressed="false">本站已接入<span id="rankingSiteCount">—</span></button></div>
             <button id="rankingClear" class="arena-text-button" type="button">重置</button>
-            <button id="rankingRefresh" class="arena-refresh" type="button" aria-label="更新页面，重新读取每日缓存" title="重新读取本地缓存，不触发外部同步"><svg class="icon" aria-hidden="true"><use href="#rank-refresh"/></svg><span>更新页面</span></button>
+            <button id="rankingRefresh" class="arena-refresh" type="button" aria-label="刷新榜单" title="刷新榜单"><svg class="icon" aria-hidden="true"><use href="#rank-refresh"/></svg><span>刷新</span></button>
           </form>
         </div>
-        <div class="arena-board-meta"><div><strong id="rankingBoardLabel">Text · 文本（风格控制）</strong><span class="arena-meta-separator">·</span><span id="rankingPublication">等待源榜数据</span></div><span id="rankingUpdatedAt">读取每日缓存中…</span></div>
+        <div class="arena-board-meta"><div><strong id="rankingBoardLabel">Text · 文本（风格控制）</strong><span id="rankingPublication">等待源榜数据</span></div><span id="rankingUpdatedAt"></span></div>
         <p id="rankingError" class="arena-notice arena-notice-error hidden" role="alert"></p><p id="rankingLoadingNote" class="arena-notice hidden" role="status"></p>
         <div id="rankingTableScroll" class="arena-table-scroll" tabindex="0" aria-label="榜单表格，可上下滚动">
-          <table class="arena-table"><caption class="arena-visually-hidden">完整模型榜单，点击模型名称查看原始数据详情。筛选和分页保留原始名次。</caption>
+          <table class="arena-table"><caption class="arena-visually-hidden">点击模型名称查看详情。筛选和分页保留原始名次。</caption>
             <thead><tr><th scope="col" class="arena-col-rank">排名</th><th scope="col" class="arena-col-model">模型 / 提供方</th><th scope="col" class="arena-col-score" id="rankingScoreHeading">Arena Score</th><th scope="col" class="arena-col-interval">评分区间</th><th scope="col" class="arena-col-votes" id="rankingSampleHeading">对战样本</th><th scope="col" class="arena-col-site">本站接入</th></tr></thead>
             <tbody id="rankingList" aria-busy="true"><tr><td colspan="6" class="arena-table-placeholder">正在读取公开榜单…</td></tr></tbody>
           </table>
@@ -54,11 +55,11 @@
         </div>
         <div class="arena-pagination"><p id="rankingResultCount" role="status" aria-live="polite">正在加载…</p><div class="arena-page-controls"><label>每页<select id="rankingPageSize" aria-label="每页显示模型数"><option value="25">25</option><option value="50">50</option><option value="100">100</option></select></label><button id="rankingPrev" type="button" disabled aria-label="上一页">上一页</button><select id="rankingPage" aria-label="跳转到页"><option value="1">1 / 1</option></select><button id="rankingNext" type="button" disabled aria-label="下一页">下一页</button></div></div>
       </section>
-      <details id="rankingUnranked" class="arena-methodology hidden"><summary>本站还有 <span id="rankingUnrankedCount">0</span> 个模型未匹配当前分榜的对应版本</summary><div><p>这些模型已在本站接入，但没有对应版本的源榜记录。这里仅展示接入信息，不借用旧版本或其他型号的评分。</p><ul id="rankingUnrankedList" class="arena-unranked-list"></ul></div></details>
-      <details class="arena-methodology"><summary>榜单口径与接入标记说明</summary><div><p><strong>原始数据，不二次打分。</strong>使用 Arena 官方历史数据集 latest 快照的 overall 类别，保留原始分数、并列名次、区间及样本。搜索和分页不重新编号；源榜未收录的模型不编造排名。</p><p><strong>各分榜独立比较。</strong>文本与视觉采用风格控制配置；Agent 为 IPS 分数。不同分榜的尺度不同，不合并加权。同名但不同名次的源数据条目原样保留。</p><p><strong>标记接入，不保证实时健康。</strong>按实际模型映射匹配本站启用渠道；接入标记可忽略明确的思考强度，但不代表复现该配置的分数。日期版本仍严格区分。DeepSeek 官方滚动别名按 2026-11-11 核验的 V4.1-Flash-1017 标注；旧 0910 榜单行不会冒充 1017 排名。每日同步一次；源站故障时保留旧快照并显示日期，不采用推断分数兜底。</p></div></details>
+      <details id="rankingUnranked" class="arena-methodology hidden"><summary>本站还有 <span id="rankingUnrankedCount">0</span> 个模型未匹配当前分榜的对应版本</summary><div><p>仅列出本站模型及版本。</p><ul id="rankingUnrankedList" class="arena-unranked-list"></ul></div></details>
+      <details class="arena-methodology"><summary>榜单口径与接入标记说明</summary><div><p><strong>排名与分数</strong>保留 Arena 原始排名、并列、评分区间和样本量，筛选后名次不变。</p><p><strong>分榜</strong>文本和视觉使用风格控制，智能体使用 IPS 分数。请在同一分榜内比较。</p><p><strong>本站接入</strong>按型号匹配已启用的渠道，思考配置可能不同。不同日期版本分别标记，请以实际权限和服务状态为准。</p></div></details>
     </main>
-    <footer class="arena-footer"><span>数据归原榜单发布方所有 · 仅代表对应评测口径</span><span>点击模型名称查看详情</span></footer>
+    <footer class="arena-footer"><span>数据归原榜单发布方所有</span></footer>
   </div>
-  <dialog id="rankingDetail" class="arena-detail" aria-labelledby="rankingDetailTitle"><div class="arena-detail-top"><p>MODEL DETAIL / 原始数据</p><button id="rankingDetailClose" type="button" aria-label="关闭模型详情"><svg class="icon" aria-hidden="true"><use href="#rank-close"/></svg></button></div><h2 id="rankingDetailTitle"></h2><p id="rankingDetailBoard" class="arena-detail-subtitle"></p><div id="rankingDetailContent"></div><p id="rankingCopyStatus" class="arena-copy-status" role="status" aria-live="polite"></p><a class="arena-detail-source" href="https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset" target="_blank" rel="noopener noreferrer">查看 Arena 官方数据集 ↗</a></dialog>
+  <dialog id="rankingDetail" class="arena-detail" aria-labelledby="rankingDetailTitle"><div class="arena-detail-top"><p>模型详情</p><button id="rankingDetailClose" type="button" aria-label="关闭模型详情"><svg class="icon" aria-hidden="true"><use href="#rank-close"/></svg></button></div><h2 id="rankingDetailTitle"></h2><p id="rankingDetailBoard" class="arena-detail-subtitle"></p><div id="rankingDetailContent"></div><p id="rankingCopyStatus" class="arena-copy-status" role="status" aria-live="polite"></p><a class="arena-detail-source" href="https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset" target="_blank" rel="noopener noreferrer">查看 Arena 官方数据集 ↗</a></dialog>
 </body>
 </html>

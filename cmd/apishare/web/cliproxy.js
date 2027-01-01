@@ -33,6 +33,7 @@ function preparePoolEditor(upstream) {
   cancelCoreLogin(false);
   resetPoolAccountDetails();
   coreUI.poolID = upstream?.type === "cliproxy" ? upstream.id : null;
+  coreUI.loadingAccounts = !!coreUI.poolID;
   coreUI.status = null; coreUI.lastRuntimeError=""; coreUI.credentials = []; coreUI.pending = []; coreUI.busy = false;
   coreUI.defaultProxy = Number(upstream?.pool_proxy_id || 0);
   $("poolAccountSearch").value = "";
@@ -65,7 +66,7 @@ function renderCoreStatus() {
   $("coreLicense").href = coreUI.poolID ? poolAPI("license") : "api/cliproxy/license";
 }
 function proxyOptions(selected, inherit = true) {
-  let html = inherit ? '<option value="-1">跟随池子默认代理</option><option value="0">直接连接（不使用代理）</option>' : '<option value="0">系统默认连接</option>';
+  let html = inherit ? '<option value="-1">使用默认代理</option><option value="0">直接连接（不使用代理）</option>' : '<option value="0">系统默认连接</option>';
   proxiesCache.forEach((proxy) => {
     html += '<option value="' + proxy.id + '"' + (!proxy.enabled ? " disabled" : "") + '>' + esc(proxyName(proxy) + (proxy.enabled ? "" : "（已停用）")) + '</option>';
   });
@@ -91,6 +92,8 @@ async function loadCLIProxy() {
     const result = await api(poolAPI("credentials", id), {cache: "no-store"});
     if (id !== coreUI.poolID || epoch !== coreUI.epoch || !editorIsOpen()) return;
     coreUI.credentials = result.files || [];
+    if (coreUI.loadingAccounts) restorePoolFilters();
+    coreUI.loadingAccounts = false;
     coreUI.uptimeError = result.uptime_error || "";
     if (!poolManagement.routing) await loadPoolRouting();
     if (!coreUI.login) await restoreCoreLogin(id,epoch);
@@ -99,7 +102,11 @@ async function loadCLIProxy() {
     if(!poolManagement.jobsLoading)loadBackgroundPoolJobs();
   } catch (error) {
     if (id !== coreUI.poolID || epoch !== coreUI.epoch) return;
-    coreMessage(error.message, true); renderCoreStatus(); renderCoreAccounts();
+    coreMessage(error.message, true); renderCoreStatus();
+    if (coreUI.loadingAccounts) {
+      $("coreAccountsGrid").setAttribute("aria-busy", "false");
+      $("coreAccountsGrid").textContent = "账号加载失败，请刷新重试。";
+    } else renderCoreAccounts();
   } finally {
     if (id === coreUI.poolID && epoch === coreUI.epoch) schedulePoolUptimeRefresh();
   }
@@ -114,18 +121,26 @@ async function saveCoreProxy(select) {
     coreUI.status = {...coreUI.status, proxy_id: next}; coreUI.defaultProxy = next;
     coreUI.credentials.forEach(item => { if (item.proxy_id === -1) item.effective_proxy_id = next; });
     const up = upsCache.find(u => u.id === id); if (up) up.pool_proxy_id = next;
-    renderCoreAccounts(); toast("池子默认代理已更新");
+    renderCoreAccounts(); toast("默认代理已更新");
   } catch (error) { select.value = String(previous); reportError(error, "代理保存失败"); }
   finally { select.disabled = false; }
 }
 function renderCoreAccounts() {
   const all = [...coreUI.credentials, ...coreUI.pending.map((item, index) => ({name: item.name, provider: item.provider, pending: true, proxy_id: item.proxy_id, pendingIndex: index}))];
-  const query = $("poolAccountSearch").value.trim().toLowerCase();
+  $("coreAccountsGrid").setAttribute("aria-busy", String(coreUI.loadingAccounts));
+  if (coreUI.loadingAccounts) {
+    $("coreAccountsGrid").textContent = "正在加载账号…";
+    for (const id of ["poolAccountCount", "poolReadyCount", "poolProxyCount", "poolFilteredCount"]) $(id).textContent = "—";
+    $("poolReadyNote").textContent = $("poolAccountVisibleCount").textContent = "";
+    $("poolAccountPagination").classList.add("hidden");
+    return;
+  }
   const rows = filteredPoolAccounts(all);
+  savePoolView();
   const ready = coreUI.credentials.filter(item => item.details?.ready && !item.disabled).length;
   const stopped = !!coreUI.poolID && !!coreUI.status && !coreUI.status.running;
   $("poolAccountCount").textContent = stopped ? coreUI.status.account_count || 0 : all.length; $("poolReadyCount").textContent = ready;
-  $("poolReadyNote").textContent = coreUI.pending.length ? coreUI.pending.length + " 个账号将在保存时导入" : stopped ? "池子已停止，历史仍可查看" : ready ? "可参与池内调度" : "暂无可用账号 · 暂停分配请求";
+  $("poolReadyNote").textContent = coreUI.pending.length ? coreUI.pending.length + " 个账号将在保存时导入" : stopped || ready ? "" : "暂停分配请求";
   const explicit = coreUI.credentials.filter(item => item.proxy_id > 0).map(item => item.proxy_id);
   if (coreUI.defaultProxy) explicit.push(coreUI.defaultProxy);
   $("poolProxyCount").textContent = new Set(explicit).size ? new Set(explicit).size + " 个代理" : "默认";

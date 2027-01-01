@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/public/static/theme.css">
   <link rel="stylesheet" href="/public/static/model-icons.css">
   <link rel="stylesheet" href="/public/static/user.css">
+  <script src="/public/static/view.js" defer></script>
   <script src="/public/static/clipboard.js" defer></script>
   <script src="/public/static/model-icons.js" defer></script>
   <script src="/public/static/user.js" defer></script>
@@ -18,8 +19,6 @@
 <body>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <symbol id="key" viewBox="0 0 24 24"><circle cx="8" cy="9" r="5"/><path d="m12 12 9 9m-3-3 3-3m-6 0 3-3"/></symbol>
-    <symbol id="wallet" viewBox="0 0 24 24"><path d="M20 7V4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h16V7H5a1 1 0 0 1 0-2"/><path d="M21 12h-6v5h6m-3-2.5h.01"/></symbol>
-    <symbol id="token" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7l9-5Z"/><path d="m3 7 9 5 9-5m-9 5v10"/></symbol>
     <symbol id="activity" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
     <symbol id="shield" viewBox="0 0 24 24"><path d="m12 3 8 4v5c0 5-8 9-8 9s-8-4-8-9V7l8-4Z"/><path d="m8 12 3 3 5-6"/></symbol>
     <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></symbol>
@@ -40,10 +39,10 @@
           <span data-site-brand-name>{{SITE_TITLE}}</span>
         </a>
         <span class="crumb-sep">/</span>
-        <span class="crumb-current">个人专属控制台</span>
+        <span class="crumb-current">个人控制台</span>
       </div>
       <div class="user-topbar-actions">
-        <a class="btn ghost" href="/">全站服务大盘 ↗</a>
+        <a href="/" id="userHomeLink" class="btn ghost hidden">返回首页</a>
         <div id="userProfileChip" class="user-profile-chip hidden">
           <span id="userAvatar" class="user-avatar">U</span>
           <div class="user-profile-meta">
@@ -51,7 +50,7 @@
             <small id="userEmail"></small>
           </div>
         </div>
-        <button id="refreshBtn" type="button" class="btn ghost" title="刷新控制台数据">
+        <button id="refreshBtn" type="button" class="btn ghost hidden" title="刷新控制台数据">
           <svg class="icon"><use href="#refresh"/></svg><span>刷新</span>
         </button>
         <button id="logoutBtn" type="button" class="btn ghost hidden">
@@ -62,23 +61,24 @@
   </header>
 
   <main class="user-container">
+    <div id="dashboardStatus" class="dashboard-status" role="status">正在加载个人控制台…</div>
+    <button type="button" id="retryDashboard" class="btn ghost hidden">重新加载</button>
     <section id="unauthCard" class="user-card unauth-card hidden">
-      <span class="unauth-icon"><svg class="icon"><use href="#shield"/></svg></span>
-      <h1>登录个人专属控制台</h1>
-      <p id="unauthMessage">通过统一身份认证 (XAuth) 登录后，即可查看你的专属 API 密钥、赠送额度、可用模型与个人调用明细。</p>
+      <h1>登录个人控制台</h1>
+      <p id="unauthMessage">登录后可查看密钥、额度和调用日志。</p>
       <div class="unauth-actions">
-        <a class="btn primary" href="/api/auth/login"><svg class="icon"><use href="#shield"/></svg> 使用 Auth 账号登录</a>
-        <a class="btn ghost" href="/">返回公开首页</a>
+        <a class="btn primary" href="/api/auth/login"><svg class="icon"><use href="#shield"/></svg> 登录</a>
+        <a class="btn ghost" href="/">返回首页</a>
       </div>
     </section>
 
     <div id="dashboardContent" class="user-dashboard hidden">
+      <h1 class="sr-only">个人控制台</h1>
       <section class="user-hero-grid" aria-label="专属密钥与额度概览">
         <article class="user-card key-panel">
           <div class="card-head">
             <div>
-              <span class="eyebrow">EXCLUSIVE API KEY</span>
-              <h2 id="keyTitle">我的专属密钥</h2>
+              <h2 id="keyTitle">API 密钥</h2>
             </div>
             <span id="keyStatusBadge" class="status-pill on">启用</span>
           </div>
@@ -104,18 +104,18 @@
             <div><span>开通时间</span><strong id="keyCreatedAt">—</strong></div>
           </div>
 
-          <div class="Quick-connect">
+          <div class="quick-connect">
             <div class="quick-connect-head">
-              <span>快速接入指南</span>
-              <div class="segmented" role="group" aria-label="客户端配置代码">
-                <button type="button" data-snippet="openai" aria-pressed="true">OpenAI / 通用</button>
-                <button type="button" data-snippet="claude" aria-pressed="false">Claude Code</button>
-                <button type="button" data-snippet="codex" aria-pressed="false">Codex CLI</button>
-              </div>
+              <span>接入配置</span>
+              <button id="copySnippetBtn" type="button" class="btn ghost mini"><svg class="icon"><use href="#copy"/></svg><span id="snippetCopyLabel">复制示例</span></button>
+            </div>
+            <div class="segmented" role="group" aria-label="客户端配置代码">
+              <button type="button" data-snippet="openai" aria-pressed="true">OpenAI / 通用</button>
+              <button type="button" data-snippet="claude" aria-pressed="false">Claude Code</button>
+              <button type="button" data-snippet="codex" aria-pressed="false">Codex CLI</button>
             </div>
             <div class="snippet-box">
-              <pre id="snippetCode"></pre>
-              <button id="copySnippetBtn" type="button" class="btn ghost mini"><svg class="icon"><use href="#copy"/></svg> 复制配置</button>
+              <pre id="snippetCode" tabindex="0" aria-label="客户端配置"></pre>
             </div>
           </div>
         </article>
@@ -124,10 +124,8 @@
           <article class="user-card quota-panel">
             <div class="card-head">
               <div>
-                <span class="eyebrow">QUOTA & BALANCE</span>
-                <h2>可用额度余量</h2>
+                <h2>剩余额度</h2>
               </div>
-              <span class="card-icon"><svg class="icon"><use href="#wallet"/></svg></span>
             </div>
             <div id="quotaRemaining" class="kpi-big">—</div>
             <p id="quotaSubtext" class="kpi-sub">正在读取额度…</p>
@@ -143,10 +141,8 @@
           <article class="user-card usage-kpi-panel">
             <div class="card-head">
               <div>
-                <span class="eyebrow">PERSONAL TELEMETRY</span>
-                <h2>我的调用统计</h2>
+                <h2>调用统计</h2>
               </div>
-              <span class="card-icon"><svg class="icon"><use href="#token"/></svg></span>
             </div>
             <div class="kpi-grid">
               <div><span>累计调用</span><strong id="statTotalCalls">0</strong><small id="statSuccessRate">成功率 —</small></div>
@@ -162,8 +158,7 @@
         <article class="user-card trend-panel">
           <div class="card-head">
             <div>
-              <span class="eyebrow">DAILY FOOTPRINT</span>
-              <h2>个人每日用量趋势</h2>
+              <h2>每日用量</h2>
             </div>
             <div class="trend-controls">
               <div class="segmented" role="group" aria-label="趋势时间范围">
@@ -180,7 +175,7 @@
           <div class="trend-summary-row">
             <strong id="trendWindowSum">—</strong>
             <span id="trendWindowLabel" class="muted">近 7 天累计</span>
-            <span id="trendHoverNote" class="trend-hover-note muted">悬浮柱条查看单日明细</span>
+            <span id="trendHoverNote" class="trend-hover-note muted">选择日期查看明细</span>
           </div>
           <div id="userTrendChart" class="user-trend-chart"></div>
         </article>
@@ -188,8 +183,7 @@
         <article class="user-card models-panel">
           <div class="card-head">
             <div>
-              <span class="eyebrow">BOUND MODELS & QUOTAS</span>
-              <h2>可用模型与额度明细 <span id="boundModelCount" class="count-badge">0</span></h2>
+              <h2>模型额度 <span id="boundModelCount" class="count-badge">0</span></h2>
             </div>
           </div>
           <div id="userModelsList" class="user-models-list"></div>
@@ -199,22 +193,21 @@
       <section class="user-card request-redaction-user" aria-labelledby="userRequestRedactionTitle">
         <div class="card-head">
           <div>
-            <span class="eyebrow">REQUEST PRIVACY</span>
             <h2 id="userRequestRedactionTitle">请求脱敏 <span id="userRequestRedactionStatus" class="status-pill off">未启用</span></h2>
-            <p class="card-sub">这是你的独立设置，不受管理员全局脱敏配置影响。开启后使用系统内置规则，适用于本人密钥的所有客户端与有权限模型。</p>
+            <p class="card-sub">仅影响你使用此密钥发出的新请求，适用于所有客户端。</p>
           </div>
           <button id="saveUserRequestRedaction" type="button" class="btn primary mini" disabled>保存个人设置</button>
         </div>
         <p id="userRequestRedactionError" class="agent-purge-notice hidden" role="alert"></p>
         <label class="user-switch-row agent-purge-master"><input id="userRequestRedactionEnabled" type="checkbox" disabled><span><strong>启用我的请求脱敏</strong><small>关闭后不执行本项脱敏；已发出的历史请求不会恢复原文。</small></span></label>
         <div class="request-redaction-category-list" aria-label="内置规则">
-          <span>API Key 与令牌</span><span>邮箱</span><span>手机号</span><span>身份证</span><span>银行卡</span>
+          <span>API 密钥与令牌</span><span>邮箱</span><span>手机号</span><span>身份证</span><span>银行卡</span>
         </div>
-        <p class="agent-purge-footnote">处理支持的请求文本。工具参数命中时拒绝请求；图片、附件、签名内容及远端历史可能未检查。更改对新请求生效。</p>
-        <details class="request-redaction-dry-run"><summary>试运行合成样例</summary>
+        <p class="agent-purge-footnote">工具参数命中规则时会拒绝请求。图片、附件、签名内容和远端历史可能未检查。</p>
+        <details class="request-redaction-dry-run"><summary>试运行样例（不会保存设置）</summary>
           <label class="user-field"><span>协议</span><select id="userRequestRedactionFormat"><option value="openai-chat">OpenAI Chat</option><option value="openai-responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option><option value="gemini">Gemini</option></select></label>
           <textarea id="userRequestRedactionSample" rows="4" spellcheck="false" aria-label="脱敏试运行样例"></textarea>
-          <button id="userRequestRedactionDryRun" type="button" class="btn ghost mini">试运行，不保存设置</button>
+          <button id="userRequestRedactionDryRun" aria-label="试运行脱敏规则" type="button" class="btn ghost mini">试运行</button>
           <pre id="userRequestRedactionResult" class="request-redaction-result" aria-live="polite">试运行结果将显示在这里。</pre>
         </details>
         <p id="userRequestRedactionNote" class="agent-purge-footnote" role="status"></p>
@@ -223,9 +216,8 @@
       <section class="user-card agent-purge-panel" aria-labelledby="agentPurgeTitle">
         <div class="card-head">
           <div>
-            <span class="eyebrow">AGENT PURGE · PROMPT PERSONALIZATION</span>
             <h2 id="agentPurgeTitle">个性化提示词 <span id="agentPurgeStatus" class="status-pill off">未启用</span></h2>
-            <p class="card-sub">选择内置角色并开启后，所有客户端使用下方可用模型的请求都会自动应用角色，仅路由到管理员授权的渠道，不依赖 User-Agent。</p>
+            <p class="card-sub">开启后，以下模型的请求会使用所选角色。</p>
           </div>
           <button id="saveAgentPurgeUser" type="button" class="btn primary mini">保存提示词设置</button>
         </div>
@@ -235,7 +227,7 @@
         <label class="user-field agent-purge-mode"><span>处理模式</span><select id="agentPurgeMode" aria-describedby="agentPurgeModeHint"><option value="append">追加模板（推荐）</option><option value="replace">替换身份行（近似）</option><option value="strict">严格替换可控提示词</option></select><small id="agentPurgeModeHint"></small></label>
         <details class="agent-purge-preview"><summary>查看「<span id="agentPurgeTemplateName">中性模板</span>」原文与来源</summary><p id="agentPurgeTemplateSource" class="agent-purge-footnote">ZiChuanLan/agent-purge · neutral</p><pre id="agentPurgePromptPreview"></pre></details>
         <section class="agent-purge-subpanel" aria-labelledby="agentPurgeModelsTitle">
-          <div class="agent-purge-subhead"><h3 id="agentPurgeModelsTitle">可用于角色替换的模型</h3><p>以下模型由管理员授权，且你的 API Key 有权使用，无需勾选。渠道由系统自动选择；授权渠道不可用时会报错。</p></div>
+          <div class="agent-purge-subhead"><h3 id="agentPurgeModelsTitle">可用于角色替换的模型</h3><p>系统自动选择授权渠道。无可用渠道时，请求将失败。</p></div>
           <ul id="agentPurgeModels" class="agent-purge-options agent-purge-models" aria-label="可用于角色替换的模型"></ul>
         </section>
         <p id="agentPurgeSelectionNote" class="agent-purge-footnote" role="status"></p>
@@ -244,13 +236,12 @@
       <section class="user-card logs-panel" aria-label="个人调用记录">
         <div class="card-head logs-head">
           <div>
-            <span class="eyebrow">CALL LOGS</span>
-            <h2>我的请求明细 <span id="userLogTotal" class="count-badge">0</span></h2>
+            <h2>调用日志 <span id="userLogTotal" class="count-badge">—</span></h2>
           </div>
           <div class="logs-filters">
             <label class="search-box">
               <svg class="icon"><use href="#search"/></svg>
-              <input id="userLogSearch" type="search" placeholder="搜索模型、端点或错误信息…">
+              <input id="userLogSearch" aria-label="搜索模型、端点或错误信息" type="search" placeholder="搜索模型、端点或错误信息…">
             </label>
             <select id="userLogStatus" aria-label="按状态筛选">
               <option value="">全部状态</option>
@@ -284,7 +275,7 @@
           <span id="userLogSummaryText" class="muted"></span>
           <div class="pager-btns">
             <button id="userLogPrev" type="button" class="btn ghost mini" disabled>上一页</button>
-            <span id="userLogPageInfo" class="page-info">1 / 1</span>
+            <span id="userLogPageInfo" class="page-info">—</span>
             <button id="userLogNext" type="button" class="btn ghost mini" disabled>下一页</button>
           </div>
         </div>

@@ -70,7 +70,7 @@ function initKeyModels() {
       '<label class="field key-shared-quota ' + (isBatch ? "hidden" : "") + '"><span>' + sharedLabel + ' <span class="field-unit">USD</span></span><input id="' + prefix + 'Quota" type="number" min="0" step="0.01" value="' + (isXAuthDefault ? "5" : "0") + '" ' + (isBatch ? "disabled" : "required") + ' aria-describedby="' + prefix + 'SharedUsage"><small id="' + prefix + 'SharedUsage">' + (isXAuthDefault ? "0 表示不限额度" : "已使用 $0.00") + '</small></label>' +
       '<div class="key-model-actions"><button type="button" class="text-btn" id="' + prefix + 'AllShared">全部使用共享额度</button><button type="button" class="text-btn" id="' + prefix + 'AllIndependent">全部独立设置</button></div>' +
       '<div id="' + prefix + 'QuotaRows" class="model-quota-rows"></div></section>' +
-      (isBatch ? '<div id="keyBatchRemoveNote" class="inline-note key-batch-remove-note hidden">' + icon("info") + '<span>批量减少模式：仅从目标密钥中移除上方所选模型及其独立额度配置；未绑定该模型的密钥会自动跳过，不影响共享额度与其他已绑定模型。</span></div>' : "");
+      (isBatch ? '<div id="keyBatchRemoveNote" class="inline-note key-batch-remove-note hidden">' + icon("info") + '<span>批量移除模式：仅从目标密钥中移除上方所选模型及其独立额度配置；未绑定该模型的密钥会自动跳过，不影响共享额度与其他已绑定模型。</span></div>' : "");
 
     initKeyModelTagInput(prefix);
     if (!isBatch && !isXAuthDefault) {
@@ -868,7 +868,7 @@ function setBatchKeyModelAction(action) {
   $("keyBatchModeRemove")?.classList.toggle("active", isRemove);
   $("keyBatchModeRemove")?.setAttribute("aria-selected", String(isRemove));
 
-  $("keyBatchModelsHeading").textContent = isRemove ? "批量减少模型" : "批量添加模型";
+  $("keyBatchModelsHeading").textContent = isRemove ? "批量移除模型" : "批量添加模型";
   $("keyBatchModelsDescription").textContent = isRemove
     ? "从目标密钥中批量移除所选模型：支持勾选多个密钥与多个模型，未绑定该模型的密钥将自动跳过。"
     : "为目标密钥批量追加可用模型：支持勾选多个密钥与多个模型，已绑定该模型的密钥将自动跳过并保留原额度设置。";

@@ -42,18 +42,13 @@ function editorOpenAIProtocol() {
 }
 const tabNames = { dashboard: "仪表盘", keys: "API 密钥", upstreams: "上游服务", models: "模型总览", proxies: "代理配置", logs: "调用日志", failures: "失败诊断", announcements: "公告管理", pricing: "模型定价", settings: "工作空间设置", agent: "Agent 管理", deployment: "部署配置" };
 const siteTitle = () => document.documentElement.dataset.siteTitle || "API Share";
-const tabIcons = { dashboard: "grid", keys: "key", upstreams: "layers", models: "spark", proxies: "link", logs: "activity", announcements: "megaphone", pricing: "wallet", settings: "sliders", agent: "token", deployment: "shield" };
-document.body.classList.toggle("sidebar-collapsed", localStorage.getItem("apishare_sidebar_collapsed") === "true");
+const savedSidebar = localStorage.getItem("apishare_sidebar_collapsed");
+document.body.classList.toggle("sidebar-collapsed", savedSidebar === null
+  ? matchMedia("(min-width: 769px) and (max-width: 1100px)").matches
+  : savedSidebar === "true");
 document.querySelectorAll(".tab").forEach((button) => {
   button.title = tabNames[button.dataset.tab];
   button.setAttribute("aria-label", tabNames[button.dataset.tab]);
-});
-document.querySelectorAll(".panel > .page-heading").forEach((heading) => {
-  const glyph = document.createElement("span");
-  glyph.className = "page-heading-icon";
-  glyph.setAttribute("aria-hidden", "true");
-  glyph.innerHTML = icon(tabIcons[heading.closest(".panel").id.slice(4)] || "grid");
-  heading.firstElementChild.prepend(glyph);
 });
 const validTab = (name) => Object.hasOwn(tabNames, name) || /^upstreams\/[1-9]\d*$/.test(name) || name === "subscriptions";
 let token = localStorage.getItem(TOKEN_KEY) || "";
@@ -62,7 +57,7 @@ let logsPage = 1;
 let failuresPage = 1;
 let keysCache = [], upsCache = [], logsCache = [];
 const weightDrafts = new Map(), weightSaving = new Set();
-let actionResolve = null, actionInputType = null;
+let actionResolve = null, actionInputType = null, restoreActionHost = null;
 let settingsReady = false;
 let agentPurgePolicyState = null;
 const requestVersions = {};
@@ -72,10 +67,15 @@ const busyContents = new WeakMap();
 function setBusy(button, busy, label = "处理中…") {
   if (!button) return;
   if (busy) {
-    if (!busyContents.has(button)) busyContents.set(button, button.innerHTML);
+    if (!busyContents.has(button)) {
+      busyContents.set(button, {html: button.innerHTML, minWidth: button.style.minWidth});
+      button.style.minWidth = button.offsetWidth + "px";
+    }
     button.innerHTML = icon("refresh") + '<span>' + esc(label) + '</span>';
   } else if (busyContents.has(button)) {
-    button.innerHTML = busyContents.get(button);
+    const original = busyContents.get(button);
+    button.innerHTML = original.html;
+    button.style.minWidth = original.minWidth;
     busyContents.delete(button);
   }
   button.disabled = busy;
@@ -125,6 +125,7 @@ async function api(path, {download = false, ...options} = {}) {
   return data;
 }
 function stampRefresh() {
+  if (activeTab !== "dashboard") return;
   $("lastRefreshed").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
 }
 function emptyRow(columns, title, description = "", action = "", label = "", glyph = "layers") {
@@ -169,6 +170,7 @@ function dismissNewKey() {
 
 /* Authentication and navigation */
 function showLogin() {
+  if (actionResolve) resolveAction(false);
   investigationTrail.length = 0;
   settingsBaseline.clear();
   dirtySettings.clear();
@@ -181,7 +183,6 @@ function showLogin() {
   resetAnnouncementComposer();
   if ($("keyModelsDialog").open) { savingKeyModels = false; closeKeyModels(); }
   if ($("keyBatchModelsDialog")?.open) { savingBatchKeyModels = false; closeBatchAddKeyModels(); }
-  if ($("actionDialog").open) resolveAction(false);
   if (editorIsOpen()) finishCloseEditor();
   $("loginView").classList.remove("hidden");
   $("appView").classList.add("hidden");
@@ -202,7 +203,7 @@ function showApp(session = {}) {
   $("loginError").classList.add("hidden");
   if (sessionStorage.getItem(DEPLOYMENT_NOTICE) === "initial") {
     sessionStorage.removeItem(DEPLOYMENT_NOTICE);
-    toast("部署配置已完成，欢迎进入工作空间");
+    toast("后台配置已保存");
   }
   switchTab(tabFromHistory(), false);
   if (activeTab !== "keys") loadKeys(true);
@@ -248,8 +249,7 @@ function toggleSidebar(open) {
     if (typeof open !== "boolean") {
       const collapsed = document.body.classList.toggle("sidebar-collapsed");
       localStorage.setItem("apishare_sidebar_collapsed", String(collapsed));
-      // Re-measure the chart when the sidebar's width transition finishes.
-      setTimeout(() => { if (activeTab === "dashboard") renderTrendChart(); }, 200);
+      if (activeTab === "dashboard") renderTrendChart();
     }
     $("sidebar").classList.remove("is-open");
     syncSidebar();
@@ -285,7 +285,7 @@ function inspectUpstream(id) {
 async function switchTab(name, updateHistory = true, linked = false) {
   if (name === "subscriptions") name = "upstreams";
   const detailID = /^upstreams\/([1-9]\d*)$/.exec(name)?.[1];
-  if (editorIsOpen() && (!$("editModal").open || investigationTrail.length) && Number(detailID) !== editProbe.id) {
+  if (editorIsOpen() && Number(detailID) !== editProbe.id) {
     await closeEdit();
     if (editorIsOpen()) return;
   }
@@ -305,10 +305,14 @@ async function switchTab(name, updateHistory = true, linked = false) {
     if (selected) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
   });
   document.querySelectorAll(".panel").forEach((panel) => panel.classList.toggle("hidden", panel.id !== "tab-" + name));
-  $("pageCrumb").textContent = tabNames[name];
+  $("refreshButton").hidden = name === "logs" || name === "failures";
   document.title = siteTitle() + " · " + tabNames[name];
   const hash = "#" + name + (detailID ? "/" + detailID : "");
-  if (updateHistory && location.hash !== hash) history.pushState(null, "", hash);
+  if (updateHistory && location.hash.split("?")[0] !== hash) history.pushState(null, "", hash);
+  if (!back && !detailID) {
+    if (!updateHistory) restoreConsoleView(name);
+    saveConsoleView(name);
+  }
   toggleSidebar(false);
   if (name !== "keys") dismissNewKey();
   if (name !== "agent" && typeof clearAgentManagementSecret === "function") clearAgentManagementSecret();
@@ -318,6 +322,7 @@ async function switchTab(name, updateHistory = true, linked = false) {
     if (activeTab !== name) return;
     await back.resume?.();
     if (activeTab !== name) return;
+    saveConsoleView(name);
     if (back.focus?.isConnected) back.focus.focus({preventScroll: true});
     window.scrollTo({top: back.scroll, behavior: "instant"});
     return;
@@ -349,7 +354,7 @@ async function refreshCurrent() {
 }
 document.querySelectorAll(".tab").forEach((button) => button.addEventListener("click", () => switchTab(button.dataset.tab)));
 function tabFromHistory() {
-  const name = location.hash.slice(1);
+  const name = location.hash.slice(1).split("?")[0];
   if (validTab(name)) return name;
   if (name) history.replaceState(null, "", "#dashboard");
   return "dashboard";
@@ -357,9 +362,8 @@ function tabFromHistory() {
 function followHistory() {
   if ($("appView").classList.contains("hidden")) return;
   const name = tabFromHistory();
-  if (activeTab !== name || editorIsOpen()) switchTab(name, false);
+  switchTab(name, false);
 }
-window.addEventListener("popstate", followHistory);
 window.addEventListener("hashchange", followHistory);
 
 /* Overview: only values returned by the gateway are shown. */
@@ -418,26 +422,19 @@ function dashDelta(value, title = "") {
   const text = (amount > 0 ? "+" : "") + amount.toFixed(1) + "%";
   return '<span class="dash-delta ' + className + '"' + (title ? ' title="' + esc(title) + '"' : "") + ">" + text + "</span>";
 }
-function dashSmoothPath(points) {
+function dashLine(points, color, width, markers = true) {
   if (!points.length) return "";
-  let path = "M" + points[0][0].toFixed(1) + " " + points[0][1].toFixed(1);
-  if (points.length === 1) return path;
-  for (let i = 0; i < points.length - 1; i++) {
-    const previous = points[i - 1] || points[i], current = points[i], next = points[i + 1], after = points[i + 2] || next;
-    const c1x = current[0] + (next[0] - previous[0]) / 6, c1y = current[1] + (next[1] - previous[1]) / 6;
-    const c2x = next[0] - (after[0] - current[0]) / 6, c2y = next[1] - (after[1] - current[1]) / 6;
-    path += "C" + c1x.toFixed(1) + " " + c1y.toFixed(1) + " " + c2x.toFixed(1) + " " + c2y.toFixed(1) + " " + next[0].toFixed(1) + " " + next[1].toFixed(1);
-  }
-  return path;
+  const path = points.map(([x, y], i) => (i ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1)).join(" ");
+  const marks = markers || points.length === 1 ? points.map(([x, y]) =>
+    '<rect x="' + (x - 2).toFixed(1) + '" y="' + (y - 2).toFixed(1) + '" width="4" height="4" fill="' + color + '"/>').join("") : "";
+  return '<path d="' + path + '" fill="none" stroke="' + color + '" stroke-width="' + width + '" vector-effect="non-scaling-stroke"/>' + marks;
 }
-function dashSparkline(values, id) {
-  const data = (Array.isArray(values) && values.length ? values : [0]).map((value) => Math.max(0, Number(value) || 0));
+function dashSparkline(values) {
+  if (!Array.isArray(values) || !values.length) return "";
+  const data = values.map(value => Math.max(0, Number(value) || 0));
   const max = Math.max(...data, 1e-9);
-  const points = data.map((value, index) => [2 + index * 96 / Math.max(1, data.length - 1), 37 - value / max * 34]);
-  const line = dashSmoothPath(points);
-  const last = points[points.length - 1], first = points[0];
-  const area = line + " L" + last[0].toFixed(1) + " 37 L" + first[0].toFixed(1) + " 37 Z";
-  return '<svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="' + id + '" x1="0" y1="0" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".16"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><path d="' + area + '" fill="url(#' + id + ')"/><path d="' + line + '" fill="none" stroke="currentColor" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg>';
+  const points = data.map((value, i) => [data.length === 1 ? 50 : 2 + i * 96 / (data.length - 1), 37 - value / max * 34]);
+  return '<svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">' + dashLine(points, "currentColor", 1.4, false) + '</svg>';
 }
 function dashNiceMax(value) {
   if (!(value > 0)) return 1;
@@ -506,16 +503,16 @@ function renderDashboardKPI() {
   $("healthTpm").textContent = fmtCompact(kpi.health.tpm);
   $("healthError").textContent = kpi.error_window?.calls === 0 ? "暂无请求" : Number(kpi.health.error_rate).toFixed(2) + "%";
   $("healthP50").textContent = dashLatency(kpi.health.p50_ms);
-  $("kpiRpmSpark").innerHTML = dashSparkline(kpi.rpm.spark, "kpiSparkRpm");
-  $("kpiCostSpark").innerHTML = dashSparkline(kpi.cost.spark, "kpiSparkCost");
-  $("kpiRequestsSpark").innerHTML = dashSparkline(kpi.requests.spark, "kpiSparkRequests");
+  $("kpiRpmSpark").innerHTML = dashSparkline(kpi.rpm.spark);
+  $("kpiCostSpark").innerHTML = dashSparkline(kpi.cost.spark);
+  $("kpiRequestsSpark").innerHTML = dashSparkline(kpi.requests.spark);
   const trend = dashboardCache.trend;
   let lastRate = 100;
   const successValues = trend.labels.map((_, index) => {
     if ((trend.calls[index] || 0) > 0) lastRate = Number(trend.success[index] || 0) / Number(trend.calls[index]) * 100;
     return lastRate;
   });
-  $("kpiSuccessSpark").innerHTML = hasRequests ? dashSparkline(successValues, "kpiSparkSuccess") : "";
+  $("kpiSuccessSpark").innerHTML = hasRequests ? dashSparkline(successValues) : "";
 }
 function renderDashboardCache() {
   const cache = dashboardCache.cache;
@@ -545,7 +542,7 @@ function renderRankings() {
       return '<li><span class="dash-rank-num">' + (index + 1) + '</span>'
         + (dimension === "models" ? '' : '<span class="dash-rank-dot" style="background:' + color + '"></span>')
         + '<span class="dash-rank-name" title="' + esc(item.name) + '">' + (dimension === "models" ? modelLabel(item.name) : esc(item.name)) + '</span>'
-        + '<span class="dash-rank-spark" style="color:' + color + '">' + dashSparkline(values, "rankSpark-" + dimension + "-" + index) + '</span>'
+        + '<span class="dash-rank-spark" style="color:' + color + '">' + dashSparkline(values) + '</span>'
         + '<span class="dash-rank-value"><strong>' + (metric === "cost" ? fmtMoney(current) : fmtWide(current)) + '</strong><small>' + dashDelta(change) + '</small></span></li>';
     }).join("") || '<li class="dash-rank-empty">暂无可排行的调用记录</li>';
   });
@@ -579,7 +576,7 @@ function renderTrendChart() {
   $("trendTotal").textContent = trendMetric === "cost" ? fmtMoney(total) : fmtWide(total);
   $("trendTotalUnit").textContent = trendDimension === "overview" ? (trendMetric === "cost" ? "近 24 小时消费" : "近 24 小时请求") : "Top 3 · 近 24 小时";
   $("trendNote").textContent = "最近 24 小时";
-  if (!series.length || total <= 0) {
+  if (!series.length || !labels.length || !series.some(item => item.values.length)) {
     chart.innerHTML = '<div class="dash-chart-empty">最近 24 小时还没有调用记录<br>连接上游并创建密钥后会显示趋势</div>';
     return;
   }
@@ -587,28 +584,17 @@ function renderTrendChart() {
   const height = 278, left = 52, right = width - 12, top = 12, bottom = 244;
   const maxValue = dashNiceMax(Math.max(...seriesValues.flat()));
   const yAt = (value) => bottom - value / maxValue * (bottom - top);
-  const xAt = (index) => left + index * (right - left) / Math.max(1, labels.length - 1);
+  const xAt = (index) => labels.length === 1 ? (left + right) / 2 : left + index * (right - left) / (labels.length - 1);
   let svg = '<svg viewBox="0 0 ' + width + " " + height + '" role="img" aria-label="' + esc("最近 24 小时" + (trendMetric === "cost" ? "消费" : "请求数") + "趋势") + '">';
-  svg += "<defs>";
-  series.forEach((item, index) => {
-    svg += '<linearGradient id="trendFill' + index + '" x1="0" y1="0" x2="0" y2="1"><stop stop-color="' + item.color + '" stop-opacity=".34"/><stop offset="1" stop-color="' + item.color + '" stop-opacity=".05"/></linearGradient>';
-  });
-  svg += "</defs>";
   for (let index = 0; index <= 3; index++) {
     const value = maxValue * index / 3, lineY = yAt(value);
     svg += '<line class="chart-grid" x1="' + left + '" y1="' + lineY.toFixed(1) + '" x2="' + right + '" y2="' + lineY.toFixed(1) + '"/>'
       + '<text class="chart-axis" x="' + (left - 9) + '" y="' + (lineY + 3).toFixed(1) + '" text-anchor="end">' + dashAxisLabel(value) + "</text>";
   }
-  // Areas overlap from their own zero baseline, matching the reference console:
-  // only the first series stays fully visible, later ones tint the backdrop.
-  const areas = [], lines = [];
   series.forEach((item, index) => {
-    const topPoints = seriesValues[index].map((value, point) => [xAt(point), yAt(value)]);
-    const topPath = dashSmoothPath(topPoints);
-    areas.push('<path d="' + topPath + " L" + right.toFixed(1) + " " + bottom + " L" + left.toFixed(1) + " " + bottom + ' Z" fill="url(#trendFill' + index + ')"/>');
-    lines.push('<path d="' + topPath + '" fill="none" stroke="' + item.color + '" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>');
+    const points = seriesValues[index].map((value, point) => [xAt(point), yAt(value)]);
+    svg += dashLine(points, item.color, 2);
   });
-  svg += areas.reverse().join("") + lines.reverse().join("");
   svg += '<line class="trend-guide" x1="0" y1="' + top + '" x2="0" y2="' + bottom + '"/>';
   const labelStep = width < 520 ? 4 : width < 760 ? 3 : 2;
   for (let index = labels.length - 1; index >= 0; index -= labelStep) {
@@ -621,6 +607,7 @@ function renderTrendChart() {
     let hitX = xAt(index) - hitWidth / 2, widthValue = hitWidth;
     if (index === 0) { hitX = left; widthValue = hitWidth / 2; }
     if (index === labels.length - 1) widthValue = hitWidth / 2;
+    if (labels.length === 1) widthValue = hitWidth;
     svg += '<rect class="trend-hit" tabindex="0" role="img" aria-label="' + esc(text) + '" data-label="' + esc(text) + '" data-x="' + xAt(index).toFixed(1) + '" x="' + hitX.toFixed(1) + '" y="' + top + '" width="' + widthValue.toFixed(1) + '" height="' + (bottom - top) + '"></rect>';
   });
   chart.innerHTML = svg + "</svg>";
@@ -635,6 +622,7 @@ function renderTrendChart() {
     };
     hit.onmouseenter = show;
     hit.onfocus = show;
+    hit.onblur = () => chart.onmouseleave();
   });
   chart.onmouseleave = () => {
     note.textContent = "最近 24 小时";
@@ -650,6 +638,7 @@ function setTrendMetric(metric) {
     button.setAttribute("aria-pressed", String(active));
   });
   if (dashboardCache) renderTrendChart();
+  saveConsoleView("dashboard");
 }
 function setTrendDimension(dimension) {
   if (dimension !== "overview" && !Object.hasOwn(rankListIDs, dimension)) return;
@@ -660,6 +649,7 @@ function setTrendDimension(dimension) {
     button.setAttribute("aria-selected", String(active));
   });
   if (dashboardCache) renderTrendChart();
+  saveConsoleView("dashboard");
 }
 function setRankMetric(dimension, metric) {
   if (!Object.hasOwn(rankMetrics, dimension) || (metric !== "cost" && metric !== "calls")) return;
@@ -670,13 +660,14 @@ function setRankMetric(dimension, metric) {
     button.setAttribute("aria-pressed", String(active));
   });
   if (dashboardCache) renderRankings();
+  saveConsoleView("dashboard");
 }
 async function loadRecent() {
   try {
     const result = await api("api/logs?page=1&size=5");
     $("recentTable").querySelector("tbody").innerHTML = result.items.length ? result.items.map((log) =>
       '<tr><td><span class="cell-stack"><strong class="model-symbol-title">' + modelIcon(log.model) + esc(log.model) + '</strong><small>' + esc(log.upstream_name || "未分配上游") + '</small></span></td><td>' + esc(log.key_name) + '</td><td>' + (log.status >= 200 && log.status < 300 ? statusBadge(log.status) : '<button class="text-btn" onclick="openRelatedLogs({id:' + log.id + '})">' + statusBadge(log.status) + ' 查看失败</button>') + '</td><td>' + number(log.prompt_tokens + log.completion_tokens) + '</td><td><code>' + fmtUSD(log.cost_usd) + '</code></td><td class="timestamp">' + esc(fmtTime(log.created_at).slice(5)) + '</td></tr>'
-    ).join("") : emptyRow(6, "还没有调用记录", "连接上游并创建密钥后，开始你的第一次调用。", "switchTab('upstreams')", "连接上游", "activity");
+    ).join("") : emptyRow(6, "暂无调用日志", "首次调用后可在这里查看记录。");
   } catch (error) { errorRow("recentTable", 6, error); }
 }
 
@@ -695,24 +686,23 @@ async function loadKeys(quiet = false) {
     const result = await api("api/keys");
     if (version !== requestVersions.keys) return;
     keysCache = result || [];
-    $("navKeyCount").textContent = keysCache.length;
-    $("navKeyCount").setAttribute("aria-label", keysCache.length + " 个密钥");
     renderKeys();
     stampRefresh();
   } catch (error) { errorRow("keysTable", 8, error); if (!quiet) reportError(error, "密钥加载失败"); }
 }
 function renderKeys() {
   const query = $("keySearch").value.trim().toLowerCase();
+  const filtering = query || $("keySourceFilter").value;
   const keys = typeof filteredKeys === "function" ? filteredKeys() : keysCache.filter((key) => key.name.toLowerCase().includes(query));
-  $("keyTotal").textContent = keysCache.length;
+  $("keyTotal").textContent = keys.length;
   $("keysTable").querySelector("tbody").innerHTML = keys.map((key) => {
     const masked = key.key.length > 16 ? key.key.slice(0, 8) + "••••" + key.key.slice(-4) : "••••••••";
     const keyCell = '<div class="key-value"><code>' + esc(masked) + '</code><button type="button" class="text-btn key-copy" onclick="copyKey(' + key.id + ')" aria-label="复制 ' + esc(key.name) + ' 的完整密钥" title="复制完整密钥">' + icon("copy") + '<span>复制</span></button></div>';
     const selectCell = '<td class="upstream-select-cell"><input type="checkbox" data-key-select="' + key.id + '" ' + (selectedKeyIDs.has(key.id) ? "checked" : "") + ' aria-label="选择密钥 ' + esc(key.name) + '" onchange="toggleKeySelection(' + key.id + ', this.checked)"></td>';
     const xauthBadge = key.xauth_user ? '<span class="key-xauth-badge" title="XAuth 用户 · Sub: ' + esc(key.xauth_user.sub) + (key.xauth_user.last_login_at ? " · 最近登录: " + esc(fmtTime(key.xauth_user.last_login_at)) : "") + '">XAuth · ' + esc(key.xauth_user.email || key.xauth_user.name || key.xauth_user.sub) + '</span>' : "";
     const noteLine = key.note ? '<small class="key-note-line">' + esc(key.note) + '</small>' : "";
-    return '<tr>' + selectCell + '<td class="cell-stack"><div class="key-name-row"><strong>' + esc(key.name) + '</strong>' + xauthBadge + '</div>' + noteLine + '<small>#' + key.id + ' · ' + esc((key.created_at || "").slice(0, 10)) + '</small></td><td>' + keyCell + '</td><td class="key-models-col">' + renderKeyModelsCell(key) + '</td><td class="quota-cell">' + renderKeyQuotaSummary(key) + '</td><td><code>' + key.qps + " / " + key.concurrency + " / " + (key.rpm > 0 ? key.rpm : "不限") + " / " + (key.tpm > 0 ? key.tpm : "不限") + '</code></td><td><span class="badge ' + (key.enabled ? "on" : "off") + '">' + (key.enabled ? "启用" : "停用") + '</span></td><td><div class="row-actions"><button class="text-btn" onclick="openKeyModels(' + key.id + ')" aria-label="设置 ' + esc(key.name) + ' 的模型与限制">限制与模型</button><button type="button" class="text-btn" aria-controls="keyActionMenu" aria-expanded="false" aria-label="更多操作 · ' + esc(key.name) + '" onclick="showKeyActions(' + key.id + ', this)">更多 ' + icon("more") + '</button></div></td></tr>';
-  }).join("") || emptyRow(8, query ? "没有匹配的密钥" : "创建你的第一个 API 密钥", query ? "试试其他名称或筛选条件。" : "为成员分配独立的访问权限和调用额度。", query ? "" : "toggleKeyComposer(true)", "创建密钥", "key");
+    return '<tr>' + selectCell + '<td class="cell-stack"><div class="key-name-row"><strong>' + esc(key.name) + '</strong>' + xauthBadge + '</div>' + noteLine + '<small>#' + key.id + ' · ' + esc((key.created_at || "").slice(0, 10)) + '</small></td><td>' + keyCell + '</td><td class="key-models-col">' + renderKeyModelsCell(key) + '</td><td class="quota-cell">' + renderKeyQuotaSummary(key) + '</td><td><code>' + key.qps + " / " + key.concurrency + " / " + (key.rpm > 0 ? key.rpm : "不限") + " / " + (key.tpm > 0 ? key.tpm : "不限") + '</code></td><td><span class="badge ' + (key.enabled ? "on" : "off") + '">' + (key.enabled ? "启用" : "停用") + '</span></td><td><div class="row-actions"><button class="text-btn" onclick="openKeyModels(' + key.id + ')" aria-label="设置 ' + esc(key.name) + ' 的模型与限制">编辑</button><button type="button" class="text-btn" aria-controls="keyActionMenu" aria-expanded="false" aria-label="更多操作 · ' + esc(key.name) + '" onclick="showKeyActions(' + key.id + ', this)">更多 ' + icon("more") + '</button></div></td></tr>';
+  }).join("") || emptyRow(8, filtering ? "没有匹配的密钥" : "暂无密钥", filtering ? "更改搜索词或密钥来源。" : "创建密钥后可为成员分配模型和额度。");
   if (typeof syncKeySelectionUI === "function") syncKeySelectionUI();
   labelTableCells("keysTable");
 }
@@ -720,6 +710,7 @@ async function createKey(event) {
   event.preventDefault();
   const form = event.currentTarget, button = form.querySelector('[type="submit"]');
   const name = $("keyName").value.trim();
+  if (button.disabled) return false;
   if (!name) { $("keyName").setCustomValidity("请输入密钥名称"); $("keyName").reportValidity(); return false; }
   if (!validateKeyModels("key")) return false;
   setBusy(button, true, "正在生成…");
@@ -858,8 +849,6 @@ async function loadUpstreams(quiet = false) {
     upsCache = result || [];
     upstreamOverviewCache = overview;
     if (activeTab === "upstreams" || !requestVersions.modelOverview) loadModelOverview(true);
-    $("navUpCount").textContent = upsCache.length;
-    $("navUpCount").setAttribute("aria-label", upsCache.length + " 个上游");
     renderUpstreams(); stampRefresh();
   } catch (error) {
     upstreamOverviewCache = null;
@@ -984,8 +973,8 @@ async function openEditor(upstream) {
     $("upstreamDetailPage").append($("upstreamEditorForm"));
     $("editorScroll").prepend($("editorPool"));
     document.querySelector(".editor-nav .nav-label").after($("poolEditorNav"));
-    if (location.hash !== "#upstreams/" + upstream.id) history.pushState(null, "", "#upstreams/" + upstream.id);
-    $("pageCrumb").textContent = "上游服务 / " + upstream.name;
+    if (location.hash.split("?")[0] !== "#upstreams/" + upstream.id) history.pushState(null, "", "#upstreams/" + upstream.id);
+    restorePoolView();
     document.title = siteTitle() + " · " + upstream.name;
     window.scrollTo({top: 0});
   } else {
@@ -1090,11 +1079,11 @@ function toggleKeyVisibility() {
   $("revealKeyButton").setAttribute("aria-pressed", String(visible));
   $("revealKeyButton").setAttribute("aria-label", visible ? "隐藏 API 密钥" : "显示 API 密钥");
 }
-function motionBehavior() { return matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"; }
+function motionBehavior() { return "instant"; }
 function numberEditorSections() {
   let index = 0;
   document.querySelectorAll(".editor-nav-item:not(.hidden)").forEach(button => {
-    const number = String(++index).padStart(2, "0");
+    const number = String(++index);
     button.firstElementChild.textContent = number;
     const marker = $(button.dataset.section).querySelector(":scope > .editor-section-heading > span");
     if (marker) marker.textContent = number;
@@ -1144,10 +1133,10 @@ function finishCloseEditor() {
     $("editorBasic").after($("editorPool"));
     $("upstreamDetailPage").classList.add("hidden");
     $("upstreamListPage").classList.remove("hidden");
-    $("pageCrumb").textContent = "上游服务";
     document.title = siteTitle() + " · 上游服务";
-    if (/^#upstreams\/\d+$/.test(location.hash)) history.replaceState(null, "", "#upstreams");
   }
+  if (/^#upstreams\/\d+(?:\?|$)/.test(location.hash)) history.replaceState(null, "", "#upstreams");
+  saveConsoleView("upstreams");
   coreUI.epoch++; coreUI.pending = []; coreUI.poolID = null; coreUI.credentials = []; coreUI.status = null;
   $("editType").disabled = false;
   syncModalLock();
@@ -1157,7 +1146,7 @@ async function closeEdit() {
   if (!editorIsOpen() || editProbe.saving || editProbe.closing) return;
   if (editorDirty()) {
     editProbe.closing = true;
-    const discard = await askAction({ title: "放弃未保存的修改？", description: "当前配置尚未保存。返回编辑器可继续修改，放弃后将恢复原有配置。", confirm: "放弃修改", danger: true });
+    const discard = await askAction({ title: "放弃未保存的修改？", description: "放弃后将丢失本次修改。", confirm: "放弃修改", danger: true });
     editProbe.closing = false;
     if (!discard) return;
   }
@@ -1566,7 +1555,7 @@ async function saveSettings(event) {
 }
 
 /* Reusable accessible confirmation and quota dialogs. */
-function syncModalLock() { document.body.classList.toggle("modal-open", $("editModal").open || $("actionDialog").open || $("keyModelsDialog").open || !!$("keyBatchModelsDialog")?.open || $("modelTestDialog").open || $("logDetailDialog").open || $("failureDetailDialog").open || $("poolInspectorDialog").open || !!$("pricingEditDialog")?.open); }
+function syncModalLock() { document.body.classList.toggle("modal-open", !!document.querySelector("dialog[open]")); }
 async function testXAuthConnection(button) {
   const status = $("xauthTestStatus");
   status.className = "probe-info";
@@ -1591,8 +1580,40 @@ async function testXAuthConnection(button) {
     setBusy(button, false);
   }
 }
+// Reuse the current dialog as a confirmation step. Keep the editor and its draft in place.
+function showActionForm() {
+  const host = document.querySelector("dialog[open]");
+  if (!host) {
+    $("actionDialog").showModal();
+    return () => $("actionDialog").close();
+  }
+  const trigger = document.activeElement;
+  const scrollTop = host.scrollTop;
+  const names = ["aria-labelledby", "aria-describedby"].map(name => [name, host.getAttribute(name)]);
+  const cancel = event => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    resolveAction(false);
+  };
+  host.addEventListener("cancel", cancel, true);
+  host.classList.add("confirming");
+  host.setAttribute("aria-labelledby", "actionHeading");
+  host.setAttribute("aria-describedby", "actionDescription");
+  host.append($("actionForm"));
+  return () => {
+    host.removeEventListener("cancel", cancel, true);
+    $("actionDialog").append($("actionForm"));
+    host.classList.remove("confirming");
+    for (const [name, value] of names) {
+      if (value === null) host.removeAttribute(name);
+      else host.setAttribute(name, value);
+    }
+    host.scrollTop = scrollTop;
+    trigger?.focus({preventScroll: true});
+  };
+}
 function askAction(options) {
-  if ($("actionDialog").open) resolveAction(false);
+  if (actionResolve) return Promise.resolve(false);
   $("actionHeading").textContent = options.title;
   $("actionDescription").textContent = options.description;
   $("actionConfirm").textContent = options.confirm || "确认";
@@ -1607,7 +1628,7 @@ function askAction(options) {
     $("actionInputLabel").textContent = options.inputLabel || "共享额度 · USD";
     $("actionInput").value = options.input;
   }
-  $("actionDialog").showModal(); syncModalLock();
+  restoreActionHost = showActionForm(); syncModalLock();
   if (inputType) { $("actionInput").focus(); $("actionInput").select(); }
   else $("actionForm").querySelector('.form-actions [type="button"]').focus();
   return new Promise((resolve) => { actionResolve = resolve; });
@@ -1616,7 +1637,7 @@ function resolveAction(confirmed) {
   const resolve = actionResolve; actionResolve = null;
   const hasInput = !$("actionInput").disabled;
   const result = !confirmed ? false : !hasInput ? true : actionInputType === "text" ? $("actionInput").value : Number($("actionInput").value);
-  $("actionDialog").close(); syncModalLock();
+  restoreActionHost?.(); restoreActionHost = null; syncModalLock();
   actionInputType = null;
   if (resolve) resolve(result);
 }
@@ -1642,8 +1663,18 @@ document.addEventListener("input", (event) => {
   if (error) { error.classList.add("hidden"); field.removeAttribute("aria-invalid"); }
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && $("sidebar").classList.contains("is-open") && !$("editModal").open) toggleSidebar(false);
-    if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && editorIsOpen() && !$("actionDialog").open && !editProbe.saving) { event.preventDefault(); $("upstreamEditorForm").requestSubmit(); }
+  if (event.defaultPrevented) return;
+  if (event.key === "Escape") {
+    // Browsers can make consecutive dialog cancel events non-cancelable.
+    // A confirmation is a step inside the editor, so handle it before native close.
+    if (actionResolve || $("editModal").open) {
+      event.preventDefault();
+      if (event.repeat) return;
+      if (actionResolve) resolveAction(false);
+      else closeEdit();
+    } else if ($("sidebar").classList.contains("is-open")) toggleSidebar(false);
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && editorIsOpen() && !actionResolve && !editProbe.saving) { event.preventDefault(); $("upstreamEditorForm").requestSubmit(); }
 });
 window.addEventListener("beforeunload", (event) => { if (editorDirty() || deploymentDirty() || announcementDirty() || dirtySettings.size) { event.preventDefault(); event.returnValue = ""; } });
 let resizeFrame = 0;
@@ -1652,8 +1683,8 @@ window.addEventListener("resize", () => {
   resizeFrame = requestAnimationFrame(() => { resizeFrame = 0; syncSidebar(); if (activeTab === "dashboard") renderTrendChart(); });
 });
 document.querySelectorAll("svg.icon").forEach((svg) => { svg.setAttribute("aria-hidden", "true"); svg.setAttribute("focusable", "false"); });
-$("todayLabel").textContent = new Date().toLocaleDateString("zh-CN", { timeZone: "Asia/Shanghai", month: "long", day: "numeric", weekday: "long" });
 initSettingsDirectory();
+initConsoleViews();
 initDeployment();
 initOutboundProxies();
 initKeyModels();

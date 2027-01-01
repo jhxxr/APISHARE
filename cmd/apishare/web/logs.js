@@ -1,7 +1,7 @@
 /* Request records: server-wide filters, configurable columns and detail drawer. */
 const logColumnDefinitions = [
-  ["time", "时间", 100], ["status", "状态", 96], ["model", "模型", 170], ["performance", "耗时 / 首 Token", 145], ["cost", "费用", 110],
-  ["upstream", "上游", 155], ["key", "密钥", 115], ["ip", "请求 IP", 135], ["client", "客户端", 160], ["tokens", "Tokens", 135],
+  ["time", "时间", 73], ["status", "状态", 76], ["model", "模型", 142], ["performance", "耗时 / 首 Token", 112], ["cost", "费用", 70],
+  ["upstream", "上游", 90], ["key", "密钥", 64], ["ip", "请求 IP", 99], ["client", "客户端", 88], ["tokens", "Tokens", 89],
 ];
 let visibleLogColumns = new Set(logColumnDefinitions.map(([id]) => id));
 try {
@@ -100,19 +100,23 @@ async function loadLogs(page = 1) {
   if (logAbortController) logAbortController.abort();
   logAbortController = new AbortController();
   $("logsTable").setAttribute("aria-busy", "true");
+  if (!logsCache.length) $("logsTable").querySelector("tbody").innerHTML = '<tr><td colspan="' + visibleLogColumns.size + '" class="table-message" role="status">正在加载调用日志…</td></tr>';
   loadClientOptions().catch((error) => reportError(error, "客户端选项加载失败"));
   $("logPrev").disabled = true; $("logNext").disabled = true;
   try {
     const result = await api("api/logs?" + params, {signal: logAbortController.signal});
     if (version !== requestVersions.logs) return;
+    const last = Math.max(1, Math.ceil(result.total / result.size));
+    if (result.page > last && page > last) return loadLogs(last);
     logsPage = result.page; logsCache = result.items || [];
+    saveConsoleView("logs");
     $("logPage").textContent = result.page;
     $("logTotal").textContent = number(result.total) + " 条记录";
     $("logRange").textContent = result.total ? "第 " + ((result.page - 1) * result.size + 1) + "–" + Math.min(result.page * result.size, result.total) + " 条，共 " + number(result.total) + " 条" : "暂无调用记录";
     $("logPrev").disabled = result.page <= 1;
     $("logNext").disabled = result.page * result.size >= result.total;
     const summary = result.summary;
-    $("logQuerySummary").textContent = summary ? "当前筛选：成功 " + number(summary.successes) + " / " + number(summary.calls) + " 次 · " + number(summary.prompt_tokens + summary.completion_tokens) + " Tokens · " + fmtUSD(summary.cost_usd) : "";
+    $("logQuerySummary").textContent = summary ? "成功 " + number(summary.successes) + " / " + number(summary.calls) + " 次，" + number(summary.prompt_tokens + summary.completion_tokens) + " Tokens，" + fmtUSD(summary.cost_usd) : "";
     $("logUpdated").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", {timeZone: "Asia/Shanghai", hour12: false});
     renderLogs(); stampRefresh();
   } catch (error) {
@@ -294,7 +298,7 @@ async function loadIPStats() {
     const result = await api("api/ip-stats?" + params, {signal: ipStatsAbortController.signal});
     if (version !== requestVersions.ipStats) return;
     const items = result.items || [];
-    $("ipStatsSummary").textContent = "共 " + number(result.unique_ips || 0) + " 个请求 IP · 多密钥共用 IP " + number(result.multi_key_ips || 0) + " 个 · 429 限流 " + number(result.rate_limited_calls || 0) + " 次 · 合计 " + number(result.summary?.calls || 0) + " 次调用 / " + fmtUSD(result.summary?.cost_usd || 0);
+    $("ipStatsSummary").textContent = "共 " + number(result.unique_ips || 0) + " 个请求 IP · 多密钥共用 IP " + number(result.multi_key_ips || 0) + " 个 · 429 限流 " + number(result.rate_limited_calls || 0) + " 次，合计 " + number(result.summary?.calls || 0) + " 次调用 / " + fmtUSD(result.summary?.cost_usd || 0);
     table.querySelector("tbody").innerHTML = items.map((item) => {
       const multiKeyBadge = item.key_count > 1 ? '<span class="badge warn log-ip-multikey-badge" title="同一 IP 使用了多个密钥">' + number(item.key_count) + ' 个密钥</span>' : '';
       const keysHtml = (item.keys || []).map((k) => {
@@ -349,26 +353,26 @@ function renderLogs() {
     const cache = usage?.cache_read || usage?.cache_write ? '<small class="log-cache" title="缓存创建 / 缓存读取">' + icon("layers") + compactUpstreamNumber(usage.cache_write) + ' / ' + compactUpstreamNumber(usage.cache_read) + '</small>' : '';
     const ipValue = log.client_ip || log.client?.ip || "";
     const ipCell = ipValue
-      ? '<button class="log-cell-button log-ip-code" ' + open + ' title="' + esc(ipValue) + '">' + esc(ipValue) + '</button><button type="button" class="log-ip-filter-btn" data-filter-ip="' + esc(ipValue) + '" title="筛选此 IP 的全部请求">筛选此 IP</button>'
-      : '<button class="log-cell-button muted" ' + open + '>—</button>';
+      ? '<span class="log-value log-ip-code" title="' + esc(ipValue) + '">' + esc(ipValue) + '</span><button type="button" class="log-ip-filter-btn" data-filter-ip="' + esc(ipValue) + '" title="筛选此 IP 的全部请求">筛选此 IP</button>'
+      : '<span class="log-value muted">—</span>';
     const purge = log.billing?.agent_purge;
     const purgeBadge = purge ? '<small class="log-purge-status" title="' + esc(purge.name || purge.persona) + '">' + esc(logAgentPurgeLabel(log)) + '</small>' : '';
     const cells = {
-      time: '<button class="log-cell-button log-time" ' + open + ' title="' + esc(fmtTime(log.created_at)) + '">' + esc(logTimeLabel(log.created_at)) + '</button><small>' + esc(fmtTime(log.created_at).slice(5, 10)) + '</small>',
-      model: '<button class="log-cell-button log-model" ' + open + ' title="' + esc(log.model) + '">' + modelIcon(log.model) + '<span>' + esc(log.model || "未识别模型") + '</span></button>' + purgeBadge,
-      upstream: '<button class="log-cell-button log-upstream" ' + open + ' title="' + esc(log.upstream_name || "未分配上游") + '">' + esc(log.upstream_name || "未分配上游") + '</button><small class="log-endpoint" title="' + esc(log.endpoint) + '">' + esc(log.endpoint || '—') + '</small>',
-      key: '<button class="log-cell-button" ' + open + ' title="' + esc(log.key_name) + '">' + esc(log.key_name || '—') + '</button>',
+      time: '<button class="log-cell-button log-time" aria-label="查看请求 #' + log.id + ' 详情" ' + open + ' title="' + esc(fmtTime(log.created_at)) + '">' + esc(logTimeLabel(log.created_at)) + '</button><small>' + esc(fmtTime(log.created_at).slice(5, 10)) + '</small>',
+      model: '<span class="log-value log-model" title="' + esc(log.model) + '">' + modelIcon(log.model) + '<span>' + esc(log.model || "未识别模型") + '</span></span>' + purgeBadge,
+      upstream: '<span class="log-value log-upstream" title="' + esc(log.upstream_name || "未分配上游") + '">' + esc(log.upstream_name || "未分配上游") + '</span><small class="log-endpoint" title="' + esc(log.endpoint) + '">' + esc(log.endpoint || '—') + '</small>',
+      key: '<span class="log-value" title="' + esc(log.key_name) + '">' + esc(log.key_name || '—') + '</span>',
       ip: ipCell,
-      client: '<button class="log-cell-button" ' + open + ' title="' + esc(log.client?.user_agent || logClientLabel(log)) + '">' + esc(logClientLabel(log)) + '</button><small class="log-client-note">' + esc(logClientNote(log)) + '</small>',
-      tokens: '<button class="log-cell-button log-token-count" ' + open + ' title="输入 / 输出 Tokens">↑' + compactUpstreamNumber(log.prompt_tokens) + ' ↓' + compactUpstreamNumber(log.completion_tokens) + '</button>' + cache + (usage?.reasoning ? '<small class="log-reasoning">推理 ' + compactUpstreamNumber(usage.reasoning) + '</small>' : ''),
-      performance: '<button class="log-cell-button log-performance" ' + open + ' title="总耗时 / 首 Token 延迟">' + (performance.total ? fmtDuration(performance.total) : '—') + '<span> / ' + (performance.first ? fmtDuration(performance.first) : '—') + '</span></button><small>' + (performance.tps ? performance.tps + ' TPS' : '暂无速度数据') + '</small>',
-      cost: '<button class="log-cell-button log-cost" ' + open + '>' + fmtUSD(log.cost_usd) + '</button>' + (log.billing?.usage?.estimated_input || log.billing?.usage?.estimated_output ? '<small class="log-estimate">含估算用量</small>' : ''),
+      client: '<span class="log-value" title="' + esc(log.client?.user_agent || logClientLabel(log)) + '">' + esc(logClientLabel(log)) + '</span><small class="log-client-note">' + esc(logClientNote(log)) + '</small>',
+      tokens: '<span class="log-value log-token-count" title="输入 / 输出 Tokens">↑' + compactUpstreamNumber(log.prompt_tokens) + ' ↓' + compactUpstreamNumber(log.completion_tokens) + '</span>' + cache + (usage?.reasoning ? '<small class="log-reasoning">推理 ' + compactUpstreamNumber(usage.reasoning) + '</small>' : ''),
+      performance: '<span class="log-value log-performance" title="总耗时 / 首 Token 延迟">' + (performance.total ? fmtDuration(performance.total) : '—') + '<span> / ' + (performance.first ? fmtDuration(performance.first) : '—') + '</span></span><small>' + (performance.tps ? performance.tps + ' TPS' : '暂无速度数据') + '</small>',
+      cost: '<span class="log-value log-cost">' + fmtUSD(log.cost_usd) + '</span>' + (log.billing?.usage?.estimated_input || log.billing?.usage?.estimated_output ? '<small class="log-estimate">含估算用量</small>' : ''),
       status: '<button class="log-status-button" ' + open + ' aria-label="请求 #' + log.id + ' 详情，' + (failed ? '最终失败 ' : '请求成功 ') + Number(log.status) + '"><span class="badge ' + (failed ? 'error' : 'on') + '">' + '<span class="log-status-text">' + (failed ? "失败 " : "成功 ") + '</span>' + Number(log.status) + '</span></button>',
     };
-    return '<tr class="' + (failed ? 'log-failed-row' : '') + '">' + logColumnDefinitions.map(([id]) =>
+    return '<tr>' + logColumnDefinitions.map(([id]) =>
       '<td data-log-column="' + id + '">' + cells[id] + '</td>'
     ).join("") + '</tr>';
-  }).join("") || emptyRow(visibleLogColumns.size, "当前范围没有请求记录", "调整时间范围或筛选条件后重试。", "", "", "activity");
+  }).join("") || emptyRow(visibleLogColumns.size, "当前范围没有调用日志", "调整时间范围或筛选条件后重试。", "", "", "activity");
   $("logsTable").querySelectorAll("[data-filter-ip]").forEach((btn) => {
     btn.addEventListener("click", () => filterLogsByIP(btn.dataset.filterIp));
   });
@@ -376,7 +380,12 @@ function renderLogs() {
 }
 function applyLogColumns() {
   document.querySelectorAll("#logsTable [data-log-column]").forEach((cell) => cell.classList.toggle("hidden", !visibleLogColumns.has(cell.dataset.logColumn)));
-  $("logsTable").style.minWidth = logColumnDefinitions.reduce((sum, [id, , width]) => sum + (visibleLogColumns.has(id) ? width : 0), 0) + "px";
+  let minWidth = 0;
+  for (const [id, , width] of logColumnDefinitions) {
+    $("logsTable").querySelector('th[data-log-column="' + id + '"]').style.width = width + "px";
+    if (visibleLogColumns.has(id)) minWidth += width;
+  }
+  $("logsTable").style.minWidth = minWidth + "px";
   $("logsTable").querySelectorAll(".table-empty").forEach((empty) => { empty.closest("td").colSpan = visibleLogColumns.size; });
 }
 function toggleLogColumn(id, selected) {

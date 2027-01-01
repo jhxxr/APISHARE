@@ -104,15 +104,15 @@
       const res = await fetch("/api/public/branding", { cache: "no-store" });
       if (!res.ok) return;
       const b = await res.json();
-      const title = String(b.site_title || "").trim() || "APIShare";
+      const title = String(b.title || "").trim() || "API Share";
       document.title = `${title} · 个人控制台`;
       $$("[data-site-brand-name]").forEach((el) => { el.textContent = title; });
-      const iconHref = b.has_custom_icon && b.site_icon_url ? b.site_icon_url : "";
+      const iconHref = b.custom_icon && b.icon_url ? b.icon_url : "";
       if (iconHref) {
         $$("[data-site-brand-logo]").forEach((img) => { img.src = iconHref; });
         $$("[data-site-brand-icon]").forEach((link) => {
           link.href = iconHref;
-          if (b.site_icon_mime) link.type = b.site_icon_mime;
+          if (b.icon_type) link.type = b.icon_type;
         });
       }
     } catch {
@@ -122,6 +122,7 @@
 
   function renderProfile(user) {
     const chip = $("#userProfileChip");
+    $("#userHomeLink").classList.toggle("hidden", !user);
     const logoutBtn = $("#logoutBtn");
     if (!user) {
       chip?.classList.add("hidden");
@@ -134,7 +135,7 @@
     if ($("#userAvatar")) $("#userAvatar").textContent = initial;
     if ($("#userName")) $("#userName").textContent = name;
     if ($("#userEmail")) {
-      $("#userEmail").textContent = email && email !== name ? email : `ID: ${String(user.sub || "").slice(0, 14)}`;
+      $("#userEmail").textContent = email && email !== name ? email : "";
     }
     chip?.classList.remove("hidden");
     logoutBtn?.classList.remove("hidden");
@@ -144,7 +145,7 @@
     const dash = state.dash;
     if (!dash?.key) return;
     const k = dash.key;
-    if ($("#keyTitle")) $("#keyTitle").textContent = k.name || "我的专属密钥";
+    if ($("#keyTitle")) $("#keyTitle").textContent = k.name || "API 密钥";
     const badge = $("#keyStatusBadge");
     if (badge) {
       const hasNoAccess = (!Array.isArray(k.models) || k.models.length === 0) && Number(k.quota_usd) === 0;
@@ -188,7 +189,13 @@
     if (!codeEl || !dash?.key) return;
     const origin = window.location.origin;
     const keyText = state.keyVisible ? dash.key.key : (dash.key.key_masked || "sk-YOUR_API_KEY");
-    const firstModel = currentBoundModels(dash)[0] || "gpt-4o-mini";
+    const firstModel = currentBoundModels(dash)[0];
+    $("#copySnippetBtn").disabled = !firstModel;
+    $("#snippetCopyLabel").textContent = state.keyVisible ? "复制配置（含密钥）" : "复制示例";
+    if (!firstModel) {
+      codeEl.textContent = "暂无可用模型，请联系管理员。";
+      return;
+    }
 
     if (state.snippetKind === "claude") {
       codeEl.textContent = [
@@ -275,8 +282,8 @@
       if (remEl) remEl.textContent = fmtUSD(rem);
       if (subEl) {
         subEl.textContent = independentModels.length > 0
-          ? `共享额度池剩余（另有 ${independentModels.length} 个模型享有独立额度）`
-          : `共享额度池剩余 · 共绑定 ${boundModels.length} 个可用模型`;
+          ? `共享额度，另有 ${independentModels.length} 个模型使用独立额度`
+          : `共享额度适用于 ${boundModels.length} 个可用模型`;
       }
       barWrap?.classList.remove("hidden");
       if (barFill) {
@@ -337,15 +344,15 @@
     if ($("#trendWindowSum")) $("#trendWindowSum").textContent = formatMetric(total, state.trendMetric);
     if ($("#trendWindowLabel")) $("#trendWindowLabel").textContent = `近 ${slice.length} 天累计`;
     const hoverNote = $("#trendHoverNote");
-    if (hoverNote) hoverNote.textContent = "悬浮柱条查看单日明细";
+    if (hoverNote) hoverNote.textContent = "选择日期查看明细";
 
     host.innerHTML = slice.map((d, idx) => {
       const val = values[idx];
-      const pct = maxVal > 0 ? Math.max(val > 0 ? 7 : 2, Math.round((val / maxVal) * 100)) : 2;
+      const pct = maxVal > 0 ? (val / maxVal) * 100 : 0;
       const shortDate = String(d.date || "").slice(5);
       const showLabel = slice.length <= 7 || idx === 0 || idx === slice.length - 1 || idx % 5 === 0;
       const summary = `${d.date} · 费用 ${fmtUSD(d.cost_usd)} · 调用 ${fmtInt(d.calls)} 次 · Tokens ${fmtCompact((d.prompt_tokens || 0) + (d.completion_tokens || 0))}`;
-      return `<div class="trend-bar-col" data-summary="${esc(summary)}" title="${esc(summary)}">
+      return `<div class="trend-bar-col" tabindex="0" role="img" aria-label="${esc(summary)}" data-summary="${esc(summary)}" title="${esc(summary)}">
         <div class="trend-bar-track">
           <div class="trend-bar-fill ${val === 0 ? "zero" : ""}" style="height:${pct}%"></div>
         </div>
@@ -354,12 +361,13 @@
     }).join("");
 
     $$(".trend-bar-col", host).forEach((col) => {
-      col.addEventListener("mouseenter", () => {
-        if (hoverNote) hoverNote.textContent = col.dataset.summary || "";
-      });
-    });
-    host.addEventListener("mouseleave", () => {
-      if (hoverNote) hoverNote.textContent = "悬浮柱条查看单日明细";
+      const show = () => { if (hoverNote) hoverNote.textContent = col.dataset.summary; };
+      const reset = () => { if (hoverNote) hoverNote.textContent = "选择日期查看明细"; };
+      col.addEventListener("mouseenter", show);
+      col.addEventListener("focus", show);
+      col.addEventListener("click", show);
+      col.addEventListener("mouseleave", reset);
+      col.addEventListener("blur", reset);
     });
   }
 
@@ -398,9 +406,9 @@
             badgeHTML = `<span class="model-quota-tag independent">独立额度 · 不限</span>`;
           }
         } else if (pool && !pool.unlimited) {
-          badgeHTML = `<span class="model-quota-tag">共享额度池 · 剩余 ${fmtUSD(pool.remaining_usd)}</span>`;
+          badgeHTML = `<span class="model-quota-tag">共享额度剩余 ${fmtUSD(pool.remaining_usd)}</span>`;
         } else {
-          badgeHTML = `<span class="model-quota-tag">共享额度池 · 不限额</span>`;
+          badgeHTML = `<span class="model-quota-tag">共享额度不限</span>`;
         }
       }
 
@@ -421,21 +429,39 @@
   }
 
   async function loadDashboard() {
+    const status = $("#dashboardStatus"), retry = $("#retryDashboard");
+    retry.classList.add("hidden");
+    if (!state.dash) {
+      status.textContent = "正在加载个人控制台…";
+      status.classList.remove("hidden");
+    }
     try {
       const res = await fetch("/api/user/dashboard", { cache: "no-store" });
       if (res.status === 401) {
         state.dash = null;
+        state.keyVisible = false;
+        $("#keyDisplay").textContent = "";
+        $("#snippetCode").textContent = "";
         renderProfile(null);
+        status.classList.add("hidden");
+        $("#refreshBtn").classList.add("hidden");
+        const response = await fetch("/api/auth/status", {cache:"no-store"}).catch(() => null);
+        if (response?.ok && (await response.json()).enabled === false) {
+          $("#unauthCard h1").textContent = "本站未开放个人登录";
+          $("#unauthMessage").textContent = "可在首页使用 API 密钥查看额度。";
+          $("#unauthCard .ghost").href = "/#keyCard";
+          $("#unauthCard .ghost").textContent = "查看额度";
+          $("#unauthCard .primary").classList.add("hidden");
+        }
         $("#dashboardContent")?.classList.add("hidden");
         $("#unauthCard")?.classList.remove("hidden");
         return false;
       }
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        toast(data.error || "加载个人控制台失败");
-        return false;
-      }
+      if (!res.ok || !data.key) throw new Error("dashboard");
       state.dash = data;
+      status.classList.add("hidden");
+      $("#refreshBtn").classList.remove("hidden");
       $("#unauthCard")?.classList.add("hidden");
       $("#dashboardContent")?.classList.remove("hidden");
       renderProfile(data.user);
@@ -445,14 +471,22 @@
       renderModelsList();
       return true;
     } catch {
-      toast("网络异常，无法加载个人控制台");
+      status.textContent = state.dash ? "更新失败，仍显示上次数据。" : "无法加载个人控制台，请稍后重试。";
+      status.classList.remove("hidden");
+      retry.classList.toggle("hidden", !!state.dash);
       return false;
     }
   }
 
+  let userLogRequest = 0;
   async function loadUserLogs() {
     const tbody = $("#userLogsBody");
     if (!tbody) return;
+    savePersonalView();
+    const request = ++userLogRequest;
+    tbody.setAttribute("aria-busy", "true");
+    $("#userLogRefresh").disabled = true;
+    if (!state.logTotal) tbody.innerHTML = '<tr><td colspan="7" class="empty-cell">正在加载调用日志…</td></tr>';
     const params = new URLSearchParams({
       page: String(state.logPage),
       size: String(state.logSize),
@@ -462,15 +496,17 @@
 
     try {
       const res = await fetch(`/api/user/logs?${params.toString()}`, { cache: "no-store" });
+      if (request !== userLogRequest) return;
       if (!res.ok) {
         tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">无法加载调用记录</td></tr>`;
         return;
       }
       const data = await res.json();
+      if (request !== userLogRequest) return;
       const items = Array.isArray(data.items) ? data.items : [];
       state.logTotal = Number(data.total) || 0;
       const totalPages = Math.max(1, Math.ceil(state.logTotal / state.logSize));
-      if (state.logPage > totalPages) state.logPage = totalPages;
+      if (state.logPage > totalPages) { state.logPage = totalPages; return loadUserLogs(); }
 
       if ($("#userLogTotal")) $("#userLogTotal").textContent = fmtInt(state.logTotal);
       if ($("#userLogPageInfo")) $("#userLogPageInfo").textContent = `${state.logPage} / ${totalPages}`;
@@ -479,12 +515,12 @@
       if ($("#userLogSummaryText")) {
         const s = data.summary || {};
         $("#userLogSummaryText").textContent = state.logTotal > 0
-          ? `共 ${fmtInt(state.logTotal)} 条匹配记录 · 合计花费 ${fmtUSD(s.cost_usd)}`
-          : "暂无匹配的调用记录";
+          ? `合计费用 ${fmtUSD(s.cost_usd)}`
+          : "";
       }
 
       if (!items.length) {
-        tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">暂无调用记录</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">暂无匹配的调用记录</td></tr>`;
         return;
       }
 
@@ -508,7 +544,12 @@
         </tr>`;
       }).join("");
     } catch {
-      tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">加载调用记录失败</td></tr>`;
+      if (request === userLogRequest) tbody.innerHTML = '<tr><td colspan="7" class="empty-cell">加载失败，请刷新调用日志。</td></tr>';
+    } finally {
+      if (request === userLogRequest) {
+        tbody.setAttribute("aria-busy", "false");
+        $("#userLogRefresh").disabled = false;
+      }
     }
   }
 
@@ -744,12 +785,13 @@
     });
     $("#copySnippetBtn")?.addEventListener("click", () => {
       const code = $("#snippetCode")?.textContent || "";
-      if (code) copyText(code, "接入配置代码已复制");
+      if (code) copyText(code, state.keyVisible ? "已复制含密钥的配置，请妥善保存。" : "已复制示例，使用前请替换密钥。");
     });
 
     $$("[data-snippet]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.snippetKind = btn.dataset.snippet || "openai";
+        savePersonalView();
         $$("[data-snippet]").forEach((b) => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
         renderSnippet();
       });
@@ -758,6 +800,7 @@
     $$("[data-days]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.trendDays = Number(btn.dataset.days) || 7;
+        savePersonalView();
         $$("[data-days]").forEach((b) => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
         renderTrendChart();
       });
@@ -766,6 +809,7 @@
     $$("[data-metric]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.trendMetric = btn.dataset.metric || "cost";
+        savePersonalView();
         $$("[data-metric]").forEach((b) => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
         renderTrendChart();
       });
@@ -777,13 +821,8 @@
     $("#cancelRotateBtn")?.addEventListener("click", () => rotateDialog?.close());
     $("#confirmRotateBtn")?.addEventListener("click", rotateUserKey);
 
-    $("#refreshBtn")?.addEventListener("click", async () => {
-      const ok = await loadDashboard();
-      if (ok) {
-        await Promise.all([loadUserLogs(), loadAgentPurgeSettings(), loadUserRedaction()]);
-      }
-      toast("控制台数据已刷新");
-    });
+    $("#refreshBtn").addEventListener("click", refreshDashboard);
+    $("#retryDashboard").addEventListener("click", refreshDashboard);
 
     $("#logoutBtn")?.addEventListener("click", logoutUser);
     $("#saveAgentPurgeUser")?.addEventListener("click", saveAgentPurgeSettings);
@@ -792,6 +831,7 @@
 
     let searchTimer = 0;
     $("#userLogSearch")?.addEventListener("input", (e) => {
+      userLogRequest++;
       window.clearTimeout(searchTimer);
       searchTimer = window.setTimeout(() => {
         state.logQuery = String(e.target.value || "").trim();
@@ -817,13 +857,41 @@
     });
   }
 
-  async function init() {
+  async function refreshDashboard() {
+    const button = $("#refreshBtn");
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      if (await loadDashboard()) await Promise.all([loadUserLogs(), loadAgentPurgeSettings(), loadUserRedaction()]);
+    } finally {
+      button.disabled = false;
+    }
+  }
+  function savePersonalView() {
+    window.APIShareView.write({
+      client: state.snippetKind !== "openai" && state.snippetKind,
+      days: state.trendDays !== 7 && state.trendDays,
+      metric: state.trendMetric !== "cost" && state.trendMetric,
+      page: state.logPage > 1 && state.logPage, status: state.logStatus, q: state.logQuery,
+    }, "usage");
+  }
+  function init() {
+    const params = window.APIShareView.read(true);
+    const controls = [["snippet", "client", "snippetKind"], ["days", "days", "trendDays"], ["metric", "metric", "trendMetric"]];
+    for (const [attr, name, key] of controls) {
+      const buttons = $$("[data-" + attr + "]");
+      const selected = buttons.find(button => button.dataset[attr] === params.get(name));
+      if (!selected) continue;
+      state[key] = attr === "days" ? Number(selected.dataset[attr]) : selected.dataset[attr];
+      buttons.forEach(button => button.setAttribute("aria-pressed", String(button === selected)));
+    }
+    window.APIShareView.select($("#userLogStatus"), params.get("status"));
+    state.logStatus = $("#userLogStatus").value;
+    state.logQuery = $("#userLogSearch").value = params.get("q") || "";
+    state.logPage = window.APIShareView.page(params.get("page"));
     bindEvents();
     loadBranding();
-    const ok = await loadDashboard();
-    if (ok) {
-      await Promise.all([loadUserLogs(), loadAgentPurgeSettings(), loadUserRedaction()]);
-    }
+    refreshDashboard();
   }
 
   if (document.readyState === "loading") {

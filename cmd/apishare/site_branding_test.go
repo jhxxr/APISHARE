@@ -170,8 +170,7 @@ func TestSiteTitleSettingsAndHTMLInjection(t *testing.T) {
 		`data-site-title="星河网关"`,
 		`title="星河网关"`,
 		`<span class="brand-name" data-site-brand-name>星河网关</span>`,
-		`<span><span data-site-brand-name>星河网关</span> · Gateway Console</span>`,
-		`<span><span data-site-brand-name>星河网关</span> / Gateway Console</span>`,
+		`<span data-site-brand-name>星河网关</span>`,
 	} {
 		if !strings.Contains(admin, want) {
 			t.Fatalf("custom admin page is missing %q", want)

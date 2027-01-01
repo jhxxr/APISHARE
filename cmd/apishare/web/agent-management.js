@@ -58,7 +58,7 @@ function renderAgentManagementKeys() {
   const body = $("agentManagementKeysTable").querySelector("tbody");
   $("agentManagementKeyCount").textContent = agentManagementItems.length;
   if (!agentManagementItems.length) {
-    body.innerHTML = '<tr><td colspan="6"><div class="table-empty">' + icon("key") + "<strong>还没有管理密钥</strong><p>创建一把仅授予必要权限的管理密钥，供可信的 AI 工具使用。</p></div></td></tr>";
+    body.innerHTML = '<tr><td colspan="6"><div class="table-empty">' + icon("key") + "<strong>还没有管理令牌</strong><p>为可信工具创建管理令牌，并仅授予必要权限。</p></div></td></tr>";
     return;
   }
   body.innerHTML = agentManagementItems.map((item) => {
@@ -74,7 +74,7 @@ function renderAgentManagementKeys() {
 
 async function loadAgentManagementKeys(version = agentManagementLoadVersion) {
   const tableBody = $("agentManagementKeysTable").querySelector("tbody");
-  tableBody.innerHTML = '<tr><td colspan="6" class="table-message">正在加载管理密钥…</td></tr>';
+  tableBody.innerHTML = '<tr><td colspan="6" class="table-message">正在加载管理令牌…</td></tr>';
   try {
     const result = await api("api/agent-keys");
     if (version !== agentManagementLoadVersion) return;
@@ -83,7 +83,7 @@ async function loadAgentManagementKeys(version = agentManagementLoadVersion) {
     stampRefresh();
   } catch (error) {
     if (version !== agentManagementLoadVersion) return;
-    tableBody.innerHTML = '<tr><td colspan="6"><div class="table-empty">' + icon("info") + "<strong>管理密钥加载失败</strong><p>" + esc(error.message || "请求失败") + '</p><button type="button" class="btn ghost" data-agent-management-retry>重新加载</button></div></td></tr>';
+    tableBody.innerHTML = '<tr><td colspan="6"><div class="table-empty">' + icon("info") + "<strong>管理令牌加载失败</strong><p>" + esc(error.message || "请求失败") + '</p><button type="button" class="btn ghost" data-agent-management-retry>重新加载</button></div></td></tr>';
   }
 }
 
@@ -226,7 +226,7 @@ async function createAgentManagementKey(event) {
   const name = agentManagementTrimName(nameField.value);
   const hasControlCharacter = /[\u0000-\u001f\u007f-\u009f]/u.test(name);
   if (!name || agentManagementNameLength(name) > 100 || hasControlCharacter) {
-    nameField.setCustomValidity(!name ? "请输入密钥名称" : hasControlCharacter ? "名称不能包含控制字符" : "名称最多 100 个字符");
+    nameField.setCustomValidity(!name ? "请输入令牌名称" : hasControlCharacter ? "名称不能包含控制字符" : "名称最多 100 个字符");
     nameField.reportValidity();
     return false;
   }
@@ -246,7 +246,7 @@ async function createAgentManagementKey(event) {
     })) return false;
     const result = await api("api/agent-keys", { method: "POST", body: JSON.stringify({ name, scopes }) });
     const tokenValue = typeof result?.token === "string" ? result.token : "";
-    if (!tokenValue) throw new Error("密钥已创建，但没有收到一次性明文，请检查管理密钥列表并重新创建");
+    if (!tokenValue) throw new Error("密钥已创建，但没有收到一次性明文，请检查管理令牌列表并重新创建");
     if (generation === agentManagementSecretGeneration && activeTab === "agent") {
       agentManagementToken = tokenValue;
       $("agentManagementToken").textContent = tokenValue;
@@ -255,9 +255,9 @@ async function createAgentManagementKey(event) {
     }
     form.reset();
     await loadAgentManagementKeys();
-    toast(generation === agentManagementSecretGeneration && activeTab === "agent" ? "管理密钥已创建" : "管理密钥已创建；页面已离开，因此一次性明文已清除");
+    toast(generation === agentManagementSecretGeneration && activeTab === "agent" ? "管理令牌已创建" : "管理令牌已创建；页面已离开，因此一次性明文已清除");
   } catch (error) {
-    reportError(error, "管理密钥创建失败");
+    reportError(error, "管理令牌创建失败");
   } finally {
     agentManagementCreating = false;
     setBusy(button, false);
@@ -273,8 +273,8 @@ async function changeAgentManagementKey(id, enabled, button) {
   try {
     await api("api/agent-keys/" + id, { method: "PATCH", body: JSON.stringify({ enabled }) });
     await loadAgentManagementKeys();
-    toast(enabled ? "管理密钥已启用" : "管理密钥已停用");
-  } catch (error) { reportError(error, "管理密钥更新失败"); }
+    toast(enabled ? "管理令牌已启用" : "管理令牌已停用");
+  } catch (error) { reportError(error, "管理令牌更新失败"); }
   finally { agentManagementBusy.delete(id); setBusy(button, false); }
 }
 
@@ -286,7 +286,7 @@ async function deleteAgentManagementKey(id, button) {
   let confirmed;
   try {
     confirmed = await askAction({
-      title: "删除 Agent 管理密钥？",
+      title: "删除 Agent 管理令牌？",
       description: "“" + String(key.name || "未命名密钥") + "”将立即失效，使用它的 Agent 请求会被拒绝。此操作无法撤销。",
       confirm: "删除密钥",
       danger: true,
@@ -306,8 +306,8 @@ async function deleteAgentManagementKey(id, button) {
   try {
     await api("api/agent-keys/" + id, { method: "DELETE" });
     await loadAgentManagementKeys();
-    toast("管理密钥已删除");
-  } catch (error) { reportError(error, "管理密钥删除失败"); }
+    toast("管理令牌已删除");
+  } catch (error) { reportError(error, "管理令牌删除失败"); }
   finally { agentManagementBusy.delete(id); setBusy(button, false); }
 }
 
@@ -334,7 +334,7 @@ function initAgentManagement() {
     }
   });
   $("agentManagementCopyToken").addEventListener("click", () => {
-    if (agentManagementToken) copyText(agentManagementToken, "管理密钥已复制，请妥善保存");
+    if (agentManagementToken) copyText(agentManagementToken, "管理令牌已复制，请妥善保存");
     else toast("新密钥已清除，请重新创建", "error");
   });
   $("agentManagementCopyBootstrap").addEventListener("click", copyAgentManagementBootstrap);

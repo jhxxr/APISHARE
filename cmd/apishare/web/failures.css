@@ -1,8 +1,7 @@
 /* Failure diagnostics reuse the console vocabulary of the usage log page. */
 #tab-failures { gap: 16px; }
 #tab-failures .page-heading { margin-bottom: 2px; }
-#tab-failures .page-heading p { display: none; }
-#tab-failures .log-heading-actions .btn { min-height: 32px; padding: 5px 12px; border-color: var(--border); border-radius: 12px; }
+#tab-failures .log-heading-actions .btn { min-height: 36px; padding: 6px 12px; }
 #failureLogSettingsButton[aria-expanded="true"] { background: var(--panel-soft); color: var(--accent); border-color: var(--accent-border); }
 
 .failure-settings { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); }
@@ -36,7 +35,7 @@
 .failure-list { display: flex; flex-direction: column; gap: 2px; max-height: min(64vh, 720px); overflow-y: auto; overscroll-behavior: contain; }
 .failure-row { display: grid; grid-template-columns: minmax(0, 1fr); flex-shrink: 0; gap: 3px; width: 100%; padding: 10px 12px; border: 0; border-radius: 8px; background: var(--panel); color: var(--text); text-align: left; cursor: pointer; }
 .failure-row:hover { background: var(--panel-soft); }
-.failure-row.active { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+.failure-row.active { background: var(--accent-soft); }
 .failure-row-top { display: flex; align-items: center; gap: 6px; font-size: 11px; }
 .failure-kind { padding: 1px 6px; border-radius: 5px; background: var(--danger-soft); color: var(--red); font-family: var(--mono); font-size: 10px; }
 .failure-status { padding: 1px 6px; border-radius: 5px; background: var(--bg); color: var(--muted); font-family: var(--mono); font-size: 10px; }
@@ -86,3 +85,5 @@
   .failure-list-shell .pager > div { margin-left: auto; }
   .failure-header-row { grid-template-columns: minmax(0, 1fr); }
 }
+
+.failure-layout:has(.failure-detail[hidden]) { grid-template-columns: minmax(0, 1fr); }

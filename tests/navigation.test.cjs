@@ -25,3 +25,13 @@ test("supported deep links retain their destination", () => {
     assert.equal(vm.runInContext("tabFromHistory()", context), name);
   }
 });
+
+test("a filtered hash resolves to the original route and keeps the query", () => {
+  for (const name of ["logs", "keys", "upstreams/7"]) {
+    const location = { hash: "#" + name + "?q=test&page=2" };
+    const context = vm.createContext({location, history: {replaceState() { throw Error("valid route replaced"); }}});
+    vm.runInContext(definitions + "\n" + resolver, context);
+    assert.equal(vm.runInContext("tabFromHistory()", context), name);
+    assert.equal(location.hash, "#" + name + "?q=test&page=2");
+  }
+});

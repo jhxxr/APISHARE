@@ -36,7 +36,7 @@ test("management key form exposes least-privilege scopes and one-time secret act
     assert.ok(input, scope);
     assert.doesNotMatch(input[0], /checked/);
   }
-  for (const warning of ["危险权限", "不是调用模型的推理 API Key", "旧 token 不会自动升级", "new_key", "OAuth", "部署"]) assert.ok(html.includes(warning), warning);
+  for (const warning of ["危险权限", "不能调用模型", "明文只显示一次", "旧令牌权限不会自动升级", "new_key", "OAuth", "部署"]) assert.ok(html.includes(warning), warning);
   assert.match(html, /id="agentManagementKeyName"/);
   assert.match(html, /id="agentManagementCopyBootstrap"/);
   assert.match(html, /id="agentManagementCopyPrompt"/);

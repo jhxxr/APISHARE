@@ -119,6 +119,7 @@ function renderUpstreams() {
   }).join("") || '<div class="table-empty"><strong>' + (upsCache.length ? '没有匹配的上游' : '连接你的第一个上游') + '</strong><p>' + (upsCache.length ? '调整搜索、状态或接口格式后重试。' : '添加一个模型服务，开始统一管理连接与调用。') + '</p><button class="btn ghost" onclick="' + (upsCache.length ? 'resetUpstreamFilters()' : 'openCreateUpstream()') + '">' + (upsCache.length ? '重置筛选' : '新建上游') + '</button></div>';
   labelTableCells("upsTable");
   applyUpstreamView();
+  saveConsoleView("upstreams");
   syncUpstreamSelection();
 }
 function resetUpstreamFilters() {
@@ -126,10 +127,13 @@ function resetUpstreamFilters() {
   renderUpstreams();
 }
 function toggleUpstreamSort() {
-  upstreamSortDescending = !upstreamSortDescending;
+  setUpstreamDirection(!upstreamSortDescending);
+  renderUpstreams();
+}
+function setUpstreamDirection(descending) {
+  upstreamSortDescending = descending;
   $("upstreamSortDirection").setAttribute("aria-label", "当前" + (upstreamSortDescending ? "降序，点击切换为升序" : "升序，点击切换为降序"));
   $("upstreamSortDirection").classList.toggle("is-descending", upstreamSortDescending);
-  renderUpstreams();
 }
 function applyUpstreamView() {
   $("upstreamTableView").classList.toggle("hidden", upstreamView !== "table");
@@ -141,6 +145,7 @@ function setUpstreamView(view) {
   localStorage.setItem("apishare_upstream_view", upstreamView);
   if (upstreamView === "cards") clearUpstreamSelection();
   applyUpstreamView();
+  saveConsoleView("upstreams");
 }
 async function openUpstreamSection(id, section) {
   const item = upsCache.find((upstream) => upstream.id === id);
@@ -193,7 +198,7 @@ function showUpstreamMenu(id, button) {
   if (same) return;
   upstreamMenuTrigger = button;
   button.setAttribute("aria-expanded", "true");
-  menu.innerHTML = '<button onclick="runUpstreamMenuAction(\'edit\',' + id + ')">' + icon("edit") + '编辑上游</button><button onclick="runUpstreamMenuAction(\'duplicate\',' + id + ')">' + icon("copy") + '复制上游</button><button onclick="runUpstreamMenuAction(\'model\',' + id + ')">' + icon("spark") + '测试模型</button><button onclick="runUpstreamMenuAction(\'test\',' + id + ')">' + icon("activity") + '测试连接</button><hr><button class="danger" onclick="runUpstreamMenuAction(\'delete\',' + id + ')">' + icon("trash") + '删除上游</button>';
+  menu.innerHTML = '<button onclick="runUpstreamMenuAction(\'edit\',' + id + ')">' + icon("edit") + '编辑上游</button><button onclick="runUpstreamMenuAction(\'duplicate\',' + id + ')">' + icon("copy") + '复制上游</button><button onclick="runUpstreamMenuAction(\'model\',' + id + ')">' + icon("token") + '测试模型</button><button onclick="runUpstreamMenuAction(\'test\',' + id + ')">' + icon("activity") + '测试连接</button><hr><button class="danger" onclick="runUpstreamMenuAction(\'delete\',' + id + ')">' + icon("trash") + '删除上游</button>';
   menu.showPopover();
   const rect = button.getBoundingClientRect();
   menu.style.left = Math.max(8, Math.min(innerWidth - menu.offsetWidth - 8, rect.right - menu.offsetWidth)) + "px";

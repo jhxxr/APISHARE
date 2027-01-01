@@ -36,7 +36,7 @@ test("board change reads only local public API; IPS score keeps its scale",async
  assert.match(p.get("rankingList").innerHTML,/0.1996/);assert.match(p.get("rankingScoreHeading").textContent,/Agent IPS Score/);assert.ok(p.urls.every(u=>u.startsWith("/api/public/rankings?board=")));
 });
 test("empty official cache NEVER invents models or scores",async()=>{
- const p=await page([]);assert.equal(p.get("rankingList").innerHTML,"");assert.equal(p.get("rankingEmpty").querySelector("h3").textContent,"暂无官方榜单缓存");assert.match(p.get("rankingEmpty").querySelector("p").textContent,/不生成推断排名/);
+ const p=await page([]);assert.equal(p.get("rankingList").innerHTML,"");assert.equal(p.get("rankingEmpty").querySelector("h3").textContent,"暂无榜单数据");assert.match(p.get("rankingEmpty").querySelector("p").textContent,/下次同步/);assert.equal(p.get("rankingModelCount").textContent,"0");
 });
 test("escapes external names and keeps good snapshot if local request fails",async()=>{
  const p=await page([model('<img src=x onerror="alert(1)">',1,1500)]);const before=p.get("rankingList").innerHTML;assert.doesNotMatch(before,/<img/);assert.match(before,/&lt;img/);

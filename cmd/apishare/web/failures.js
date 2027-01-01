@@ -206,6 +206,7 @@ async function loadFailureLogs(page = failuresPage, selected = failureLogSelecte
   }
   renderFailureControls();
   $("failureLogSummary").textContent = "正在查找失败事件…";
+  if (!failureLogsCache.length) $("failureLogList").textContent = "";
   $("failureLogList").setAttribute("aria-busy", "true");
   try {
     const data = await api("api/failure-logs?" + query, {signal: failureListController.signal});
@@ -215,6 +216,7 @@ async function loadFailureLogs(page = failuresPage, selected = failureLogSelecte
     failurePageCache = data;
     if (failuresPage !== target || !failureLogSelected) $("failureLogList").scrollTop = 0;
     failuresPage = target;
+    saveConsoleView("failures");
     failureLogSettingsCache = { ...failureLogSettingsCache, ...(data.settings || {}), enabled: Boolean(data.enabled) };
     failureLogSettingsFromCache();
     renderFailureControls(data);
@@ -227,6 +229,7 @@ async function loadFailureLogs(page = failuresPage, selected = failureLogSelecte
     $("failureLogSummary").textContent = "查找失败";
     $("failureLogList").innerHTML = '<div class="failure-empty">' + esc(err.message || "无法加载失败记录") + '</div>';
     $("failureLogDetail").replaceChildren();
+    $("failureLogDetail").hidden = $("failureLogPager").hidden = true;
     $("failureLogPrev").disabled = $("failureLogNext").disabled = true;
     $("failureLogRange").textContent = "";
   } finally {
@@ -242,6 +245,9 @@ function renderFailureLogList(data, selected = failureLogSelected, showPanel = f
   const total = data.total || 0, stored = data.stored ?? total;
   const grouped = failureView === "groups" && !failureGroup && data.matched !== undefined;
   const size = Number($("failureLogPageSize").value) || 50;
+  $("navFailureCount").hidden = stored === 0;
+  $("failureLogDetail").hidden = !items.length;
+  $("failureLogPager").hidden = total <= 50 && failuresPage === 1;
   $("navFailureCount").textContent = stored > 999 ? "999+" : String(stored);
   const unit = grouped ? "组" : "条";
   const result = grouped ? "筛选后 " + data.matched + " 条事件，按模型、原因和北京时间整点小时分为 " + total + " 组，次数最多的在前" :
@@ -257,7 +263,7 @@ function renderFailureLogList(data, selected = failureLogSelected, showPanel = f
   failureLogSelected = items.some((item) => item.name === selected) ? selected : "";
   if (!failureLogSelected) clearFailureDetail(grouped ? "选择分组查看最近一次失败样本和组内明细。" : "选择一条记录查看失败详情。");
   if (!items.length) {
-    $("failureLogList").innerHTML = '<div class="failure-empty">' + (failureTrace ? "没有保存对应事件。记录可能已过期，或请求发生时未开启诊断。" : "没有匹配的失败事件。请调整筛选条件或检查保存设置。") + '</div>';
+    $("failureLogList").innerHTML = '<div class="failure-empty">' + (failureTrace ? "没有保存对应事件。记录可能已过期，或请求发生时未开启诊断。" : stored ? "没有匹配的失败事件，请调整筛选条件。" : "暂无失败记录。") + '</div>';
     return;
   }
   $("failureLogList").innerHTML = items.map((item) => {

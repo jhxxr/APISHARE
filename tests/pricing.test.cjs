@@ -11,7 +11,7 @@ function pricingContext() {
     if (!nodes.has(id)) nodes.set(id, { value: "", checked: false, textContent: "", innerHTML: "", disabled: false, classList: { toggle() {} }, addEventListener() {}, setCustomValidity() {}, setAttribute() {} });
     return nodes.get(id);
   };
-  const context = vm.createContext({ $, document: { querySelectorAll: () => [] }, requestVersions: {}, number: String, fmtTime: String, stampRefresh() {}, esc: (s) => String(s).replaceAll("<", "&lt;").replaceAll('"', "&quot;"), modelLabel: (s) => String(s).replaceAll("<", "&lt;"), icon: () => "", reportError() {} });
+  const context = vm.createContext({ $, document: { querySelectorAll: () => [] }, requestVersions: {}, number: String, fmtTime: String, stampRefresh() {}, saveConsoleView() {}, labelTableCells() {}, esc: (s) => String(s).replaceAll("<", "&lt;").replaceAll('"', "&quot;"), modelLabel: (s) => String(s).replaceAll("<", "&lt;"), icon: () => "", reportError() {} });
   vm.runInContext(source, context);
   return { context, $, run: (code) => vm.runInContext(code, context) };
 }

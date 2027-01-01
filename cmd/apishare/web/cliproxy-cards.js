@@ -50,7 +50,7 @@ function renderPoolAccountCards(rows,all){
   const grid=$("coreAccountsGrid"),stopped=coreUI.poolID&&coreUI.status&&!coreUI.status.running;
   $("poolAccountVisibleCount").textContent=rows.length?"本页 "+rows.length+" 个账号":"";
   if(!rows.length){
-    grid.innerHTML='<div class="pool-empty account-grid-empty"><span class="pool-empty-icon">'+icon("layers")+'</span><strong>'+esc(all.length?"没有找到匹配的账号":stopped?"账号池已停止":"这个池子，等待第一个账号")+'</strong><p>'+esc(all.length?"试试清除筛选条件。":"选择提供商授权，或导入 JSON 凭据。")+'</p></div>';
+    grid.innerHTML='<div class="pool-empty account-grid-empty"><span class="pool-empty-icon">'+icon("layers")+'</span><strong>'+esc(all.length?"没有找到匹配的账号":stopped?"账号池已停止":"暂无账号")+'</strong><p>'+esc(all.length?"试试清除筛选条件。":"选择提供商授权，或导入 JSON 凭据。")+'</p></div>';
     syncPoolSelection();return;
   }
   grid.innerHTML=rows.map((item,index)=>{

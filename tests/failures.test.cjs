@@ -105,7 +105,7 @@ function groupedFailures() {
   list.querySelector = () => null;
   const pending = new Map();
   Object.assign(context, {
-    URLSearchParams, AbortController,
+    URLSearchParams, AbortController, saveConsoleView() {},
     document: { querySelectorAll: () => [] },
     matchMedia: () => ({ matches: false }),
     renderFailureControls() {},

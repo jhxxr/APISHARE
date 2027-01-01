@@ -32,7 +32,7 @@ function renderPublicAnnouncements() {
  $("announcementEntry").title=first.title;
  if(version===announcementVersion)return;
  announcementVersion=version;
- const date=item=>'<time datetime="'+esc(item.published_at)+'">'+esc(announcementDate(item.published_at))+' · 北京时间</time>';
+ const date=item=>'<time datetime="'+esc(item.published_at)+'">'+esc(announcementDate(item.published_at))+'（北京）</time>';
  const badge=item=>item.pinned?'<span class="announcement-badge">置顶</span>':"";
  $("announcementList").innerHTML='<article class="announcement-feature"><div class="announcement-meta">'+badge(first)+date(first)+'</div><h3>'+esc(first.title)+'</h3><p class="announcement-excerpt">'+esc(first.content)+'</p><button type="button" class="announcement-read" data-announcement="'+Number(first.id)+'">查看全文 '+svg("arrow")+'</button></article>'+(items.length>1?'<details class="announcement-archive"><summary>更多公告 <span>'+fmt(items.length-1)+' 条</span></summary><div>'+items.slice(1).map(item=>'<button class="announcement-row" type="button" data-announcement="'+Number(item.id)+'"><span>'+badge(item)+'<strong>'+esc(item.title)+'</strong></span>'+date(item)+svg("arrow")+'</button>').join("")+'</div></details>':"");
 }
@@ -79,23 +79,15 @@ function renderOverview() {
  if ($("tokenReadout").textContent !== amount) $("tokenReadout").textContent=amount;
  $("inputCount").textContent=fmt(s.prompt_tokens);
  $("outputCount").textContent=fmt(s.completion_tokens);
- $("totalTokens").textContent=amount;
- $("totalTokens").setAttribute("aria-label","全站累计 Token 用量："+fmt(tokens(s)));
- $("totalTokens").title=fmt(tokens(s))+" Tokens";
- $("tokenDetail").textContent="输入 "+compact(s.prompt_tokens)+" / 输出 "+compact(s.completion_tokens);
- const total=tokens(s);
- $("inputTokenShare").style.width=(total>0?s.prompt_tokens/total*100:0)+"%";
- $("outputTokenShare").style.width=(total>0?s.completion_tokens/total*100:0)+"%";
  $("totalUptime").textContent=rate(s.uptime_percent);
- $("totalUptimeLabel").textContent=overview.history_interval==="auto"?"动态 Uptime":"近 24 小时 Uptime";
- $("totalUptimeNote").textContent=overview.history_interval==="auto"?"按各模型显示范围内的真实请求加权计算":"按真实请求成功率计算";
+ $("totalUptimeLabel").textContent=overview.history_interval==="auto"?"请求成功率":"24 小时成功率";
+ $("totalUptimeNote").textContent=overview.history_interval==="auto"?"按各模型显示时段的请求数加权":"成功请求占全部请求的比例";
  $("uptimeShare").style.width=(Number.isFinite(s.uptime_percent)?Math.max(0,Math.min(100,s.uptime_percent)):0)+"%";
  const state=overview.models.some(m=>m.status==="incident")?"incident":overview.models.some(m=>m.status==="operational")?"operational":"idle";
  $("overallStatus").className="status-badge "+state;
- $("overallStatus").innerHTML='<span class="dot"></span>'+({incident:"有模型最近调用异常",operational:"模型服务运行中",idle:"等待真实调用反馈"}[state]);
+ $("overallStatus").innerHTML='<span class="dot"></span>'+({incident:"部分模型调用失败",operational:"模型服务运行中",idle:"暂无近期调用"}[state]);
  $("updatedAt").textContent="更新于 "+new Date(overview.updated_at).toLocaleTimeString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false,hour:"2-digit",minute:"2-digit",second:"2-digit"});
- $("heroDataStatus").textContent=$("updatedAt").textContent;$("heroDataStatus").classList.remove("is-stale");
- $("modelCount").textContent=overview.models.length;
+ $("heroDataStatus").textContent="查看用量";$("heroDataStatus").classList.remove("is-stale");
  renderTrend();renderUsage();renderModels();
 }
 function renderTrend() {
@@ -104,19 +96,24 @@ function renderTrend() {
  $("trendTokens").setAttribute("aria-pressed",String(metric==="tokens"));
  const data=overview.daily.slice(-7),values=data.map(d=>metric==="calls"?d.calls:tokens(d)),sum=values.reduce((a,b)=>a+b,0);
  $("weeklyAmount").textContent=compact(sum);
- $("weeklyUnit").textContent=metric==="calls"?"近 7 天调用":"近 7 天 Tokens";
- $("chartLegend").textContent=metric==="calls"?"调用次数":"Token 用量";
+ $("weeklyUnit").textContent=metric==="calls"?"次调用":"Tokens";
+ if(!data.length){
+  $("weeklyAmount").textContent="—";
+  $("chartDates").textContent="";
+  $("trendChart").textContent="暂无用量记录";
+  return;
+ }
  $("chartDates").textContent=data[0].date.slice(5).replace("-","/")+" – "+data.at(-1).date.slice(5).replace("-","/");
  const width=640,height=210,left=38,right=14,top=18,bottom=35,plot=height-top-bottom;
  const highest=Math.max(...values,1),rawStep=highest/3,power=10**Math.floor(Math.log10(rawStep)),step=Math.max(1,Math.ceil(rawStep/power)*power),ceiling=step*3;
- const points=values.map((v,i)=>[left+i*(width-left-right)/6,top+plot-v/ceiling*plot]);
+ const points=values.map((v,i)=>[left+(values.length === 1 ? 0.5 : i/(values.length-1))*(width-left-right),top+plot-v/ceiling*plot]);
  const path=points.map((p,i)=>(i?"L":"M")+p[0].toFixed(1)+" "+p[1].toFixed(1)).join(" ");
- const base=top+plot,area=path+" L"+points.at(-1)[0]+" "+base+" L"+points[0][0]+" "+base+" Z";
+ const base=top+plot;
  const label=metric==="calls"?"次调用":"Tokens";
  let drawing='<svg viewBox="0 0 '+width+' '+height+'" role="img" aria-labelledby="trendTitle trendDescription"><title id="trendTitle">最近七天'+(metric==="calls"?"调用次数":"Token 用量")+'</title><desc id="trendDescription">'+esc(data.map((d,i)=>d.date+"："+fmt(values[i])+" "+label).join("；"))+'</desc>';
  for(let i=0;i<4;i++){const y=base-i*plot/3;drawing+='<line class="chart-grid" x1="'+left+'" x2="'+(width-right)+'" y1="'+y+'" y2="'+y+'"/><text class="chart-axis" x="'+(left-9)+'" y="'+(y+4)+'" text-anchor="end">'+compact(step*i)+'</text>';}
- drawing+='<path class="chart-area" d="'+area+'" fill="var(--accent-soft)"/><path class="chart-line" pathLength="1000" d="'+path+'"/>';
- points.forEach((p,i)=>{drawing+='<circle class="chart-point" cx="'+p[0]+'" cy="'+p[1]+'" r="3"><title>'+esc(data[i].date+" · "+fmt(values[i])+" "+label)+'</title></circle><text class="chart-axis" x="'+p[0]+'" y="'+(height-9)+'" text-anchor="middle">'+data[i].date.slice(5).replace("-","/")+'</text>';});
+ drawing+='<path class="chart-line" pathLength="1000" d="'+path+'"/>';
+ points.forEach((p,i)=>{drawing+='<rect class="chart-point" x="'+(p[0]-3)+'" y="'+(p[1]-3)+'" width="6" height="6"><title>'+esc(data[i].date+" · "+fmt(values[i])+" "+label)+'</title></rect><text class="chart-axis" x="'+p[0]+'" y="'+(height-9)+'" text-anchor="middle">'+data[i].date.slice(5).replace("-","/")+'</text>';});
  $("trendChart").innerHTML=drawing+'</svg>';
 
 }
@@ -125,8 +122,10 @@ function renderUsage() {
  overview.usage.forEach(model=>models.set(model.model,model));
  const list=[...models.values()].sort((a,b)=>b.calls-a.calls||a.model.localeCompare(b.model));
  const highest=Math.max(...list.map(model=>model.calls),1);
- $("usageList").innerHTML=list.length?list.map(model=>'<div class="usage-row"><div class="usage-row-top"><strong>'+modelLabel(model.model)+'</strong><span>'+fmt(model.calls)+' 次</span></div><div class="usage-track" aria-hidden="true"><span style="width:'+(model.calls/highest*100).toFixed(2)+'%"></span></div><p class="usage-row-detail">成功 '+fmt(model.successes)+' 次 · '+compact(tokens(model))+' Tokens</p></div>').join(""):'<p class="loading-note">暂无模型调用记录</p>';
- $("usageRest").textContent=list.length?"全站统计 · 按累计调用次数排序":"";
+ const expanded=$("usageRest").getAttribute("aria-expanded")==="true";
+ $("usageRest").hidden=list.length<=5;
+ $("usageRest").textContent=expanded?"收起列表":"显示全部 "+list.length+" 个模型";
+ $("usageList").innerHTML=overview.models_loading&&!list.length?'<p class="loading-note">正在加载模型…</p>':list.length?(expanded?list:list.slice(0,5)).map(model=>'<div class="usage-row"><div class="usage-row-top"><strong>'+modelLabel(model.model)+'</strong><span>'+fmt(model.calls)+' 次</span></div><div class="usage-track" aria-hidden="true"><span style="width:'+(model.calls/highest*100).toFixed(2)+'%"></span></div><p class="usage-row-detail">成功 '+fmt(model.successes)+' 次 · '+compact(tokens(model))+' Tokens</p></div>').join(""):'<p class="loading-note">暂无模型调用记录</p>';
 
 }
 function historyTime(value,withDate=true,withSeconds=false) {
@@ -142,7 +141,7 @@ function renderHistoryControls() {
  const interval=overview?.history_interval||historyInterval;
  document.querySelectorAll("[data-history-interval]").forEach(button=>button.setAttribute("aria-pressed",String(button.dataset.historyInterval===interval)));
  $("historyAxisLabel").textContent=interval==="auto"?"请求轨迹 / 动态范围":"请求轨迹 / 24 小时";
- $("uptimeWindowLabel").textContent=interval==="auto"?"按各模型最近请求自动缩放 · 固定 24 格 · 最远至明细保留边界":"最近 24 小时 · 每格 1 "+(interval==="minute"?"分钟 · 横向滚动查看":"小时");
+ $("uptimeWindowLabel").textContent=interval==="auto"?"按最近调用自动调整时间范围":"最近 24 小时，每格 1 "+(interval==="minute"?"分钟，可横向滚动":"小时");
 }
 function drawMinuteHistory(canvas,history) {
  const step=4,height=26,colors=getComputedStyle(document.documentElement),ctx=canvas.getContext("2d");
@@ -253,13 +252,14 @@ function renderModels() {
   if(a.family!==b.family)return a.family<b.family?-1:1;
   return a.model.localeCompare(b.model);
  });
- $("modelsGrid").innerHTML=list.map(m=>{
+ $("modelCount").textContent=list.length;
+ $("modelsGrid").innerHTML=overview.models_loading&&!list.length?'<p class="loading-note" role="status">正在加载模型…</p>':list.map(m=>{
   const unavailable=denied(m);
   const familyTag=window.APIShareModelIcons.html(m.model,m.family);
   const windowLabel=historyWindowLabel(m);
   const track=minute?'<div class="minute-track" data-model="'+esc(m.model)+'" tabindex="0" role="region" aria-label="'+esc(m.model)+' 的 '+windowLabel+'分钟轨迹，可横向滚动"><canvas class="minute-canvas" aria-hidden="true"></canvas></div>':'<div class="uptime-bars" style="--history-buckets:'+m.history.length+'" aria-hidden="true">'+m.history.map(d=>{const tip=esc(intervalTitle(d));return '<span class="interval-bar '+(!d.calls?"":d.successes===d.calls?"success":!d.successes?"failure":"partial")+'" title="'+tip+'" data-tip="'+tip+'"></span>';}).join("")+'</div>';
   const pct=m.uptime_percent===null||m.uptime_percent===undefined?null:Math.max(0,Math.min(100,Number(m.uptime_percent))),circum=122.52,offset=pct===null?circum:(circum*(1-pct/100)).toFixed(2),tone=pct===null?"is-idle":m.status==="incident"||pct<90?"is-incident":pct<99.5?"is-partial":"is-healthy",dial='<svg class="uptime-dial '+tone+'" viewBox="0 0 48 48" aria-hidden="true"><circle class="dial-bezel" cx="24" cy="24" r="22"/><circle class="dial-track" cx="24" cy="24" r="19.5"/><circle class="dial-arc" cx="24" cy="24" r="19.5" stroke-dasharray="'+circum+'" stroke-dashoffset="'+offset+'"/><circle class="dial-hub" cx="24" cy="24" r="2.2"/></svg>',lastCallText=relativeTime(m.last_call); return '<article class="model-card state-'+m.status+(unavailable?" is-unavailable":"")+'" data-motion-key="'+esc(m.model)+'"><div class="bento-head"><div class="model-identity"><span class="family-symbol" aria-hidden="true">'+familyTag+'</span><div class="model-name"><div class="model-meta-row"><span class="family">'+esc(m.family)+'</span><span class="model-state"><i class="dot"></i>'+statusText[m.status]+'</span>'+(unavailable?'<span class="unavailable-tag">当前密钥不可用</span>':'')+'</div><h3>'+esc(m.model)+'</h3></div></div><div class="model-uptime '+(m.uptime_percent===null?'no-results':'has-results')+'"><div class="uptime-readout"><strong>'+rate(m.uptime_percent)+'</strong><span>近 '+windowLabel+'成功率</span></div>'+dial+'</div></div><div class="model-timeline">'+track+'<div class="history-labels" data-default-mid="'+esc(lastCallText)+'"><span>'+esc(historyTime(m.history[0].start))+'</span><span class="history-mid">'+esc(lastCallText)+'</span><span>'+esc(historyTime(m.history.at(-1).end))+'</span></div></div><div class="bento-foot"><div class="model-consumption"><div class="bento-stat"><span class="stat-label">累计 Token</span><strong title="'+fmt(tokens(m))+' Tokens">'+compact(tokens(m))+'</strong></div><div class="bento-stat"><span class="stat-label">总调用次数</span><strong>'+fmt(m.calls)+'<small>次</small></strong></div><div class="bento-stat"><span class="stat-label">平均速度</span><strong class="model-speed'+(m.avg_tps==null?" is-empty":"")+'" title="'+(m.avg_tps==null?"显示范围内没有可测量的输出速度样本":"显示范围内按输出 Token ÷ 生成时长加权平均")+'">'+speed(m.avg_tps)+'</strong></div></div><button class="model-history" type="button" data-model="'+esc(m.model)+'" aria-label="查看 '+esc(m.model)+' 的 '+windowLabel+'调用历史">'+svg("clock")+'<span>历史明细</span></button></div>'+renderModelQuota(m)+'</article>';
- }).join("")||'<div class="empty-state">'+svg("layers")+'<h3>'+(query||status?"没有匹配的模型":overview.models_loading?"模型列表正在更新":"模型服务即将上线")+'</h3><p>'+(query||status?"试试其他模型名称或状态。":"模型准备就绪后，将在这里展示服务状态。")+'</p></div>';
+ }).join("")||'<div class="empty-state">'+svg("layers")+'<h3>'+(query||status?"没有匹配的模型":"暂无可用模型")+'</h3><p>'+(query||status?"试试其他模型名称或状态。":"当前没有可展示的模型。")+'</p></div>';
  if(activeModel){[...$("modelsGrid").querySelectorAll(activeTrack?".minute-track":"button")].find(b=>b.dataset.model===activeModel)?.focus({preventScroll:true});}
  if(minute){const models=new Map(list.map(m=>[m.model,m]));$("modelsGrid").querySelectorAll(".minute-track").forEach(track=>{drawMinuteHistory(track.querySelector("canvas"),models.get(track.dataset.model).history);track.scrollLeft=scrollPositions.get(track.dataset.model)??track.scrollWidth;});}
 
@@ -322,7 +322,7 @@ async function refresh() {
   overview=next;renderOverview();$("errorBanner").classList.add("hidden");
   $("refreshNote").textContent=autoUpdate?"每 30 秒更新":"已暂停自动更新";
  } catch {
-  historyInterval=overview?.history_interval||"auto";renderHistoryControls();
+  historyInterval=overview?.history_interval||"auto";saveOverviewView();renderHistoryControls();
   $("heroDataStatus").textContent=overview?"更新失败 · 暂示上次数据":"暂时无法读取全站数据";$("heroDataStatus").classList.add("is-stale");
   if(!overview) {
    for(const id of ["modelsGrid", "usageList", "trendChart"]) $(id).textContent="暂时无法读取数据";
@@ -341,9 +341,25 @@ $("announcementList").addEventListener("click",event=>{const button=event.target
 $("closeAnnouncement").addEventListener("click",closeAnnouncement);
 $("announcementDialog").addEventListener("cancel",event=>{event.preventDefault();closeAnnouncement();});
 $("announcementEntry").addEventListener("click",()=>$("announcements").focus({preventScroll:true}));
-$("modelSearch").addEventListener("input",renderModels);$("statusFilter").addEventListener("change",renderModels);
-document.querySelectorAll("[data-metric]").forEach(b=>b.addEventListener("click",()=>{metric=b.dataset.metric;renderTrend();}));
-document.querySelectorAll("[data-history-interval]").forEach(b=>b.addEventListener("click",()=>{if(refreshing||historyInterval===b.dataset.historyInterval)return;historyInterval=b.dataset.historyInterval;refresh();}));
+$("usageRest").addEventListener("click",()=>{
+ const button=$("usageRest");
+ button.setAttribute("aria-expanded",String(button.getAttribute("aria-expanded")!=="true"));
+ renderUsage();
+});
+const homeView = window.APIShareView.read();
+$("modelSearch").value=homeView.get("q")||"";
+window.APIShareView.select($("statusFilter"),homeView.get("status"));
+metric=homeView.get("metric")==="tokens"?"tokens":"calls";
+historyInterval=["minute","hour"].includes(homeView.get("interval"))?homeView.get("interval"):"auto";
+function saveOverviewView() {
+ window.APIShareView.write({q:$("modelSearch").value.trim(),status:$("statusFilter").value,
+  metric:metric!=="calls"&&metric,interval:historyInterval!=="auto"&&historyInterval});
+}
+window.APIShareView.rows($("modelsGrid"),".model-card",".model-history");
+$("modelSearch").addEventListener("input",()=>{saveOverviewView();renderModels();});
+$("statusFilter").addEventListener("change",()=>{saveOverviewView();renderModels();});
+document.querySelectorAll("[data-metric]").forEach(b=>b.addEventListener("click",()=>{metric=b.dataset.metric;saveOverviewView();renderTrend();}));
+document.querySelectorAll("[data-history-interval]").forEach(b=>b.addEventListener("click",()=>{if(refreshing||historyInterval===b.dataset.historyInterval)return;historyInterval=b.dataset.historyInterval;saveOverviewView();refresh();}));
 $("historyHour").addEventListener("change",renderHistoryRows);
 $("modelsGrid").addEventListener("click",event=>{const button=event.target.closest("button[data-model]");if(button)showHistory(button.dataset.model);});
 $("modelsGrid").addEventListener("pointerover",event=>{const bar=event.target.closest(".interval-bar");if(!bar)return;const labels=bar.closest(".model-timeline")?.querySelector(".history-labels"),mid=labels?.querySelector(".history-mid");if(mid&&bar.dataset.tip){mid.textContent=bar.dataset.tip;mid.classList.add("is-active");}});
@@ -371,12 +387,12 @@ async function refreshXAuthStatus(signal) {
   $("xauthConsoleLink")?.classList.toggle("hidden",!authed);
   if($("xauthHeroEntry")){
    $("xauthHeroEntry").href=authed?"/user/":"/api/auth/login";
-   $("xauthHeroLabel").textContent=authed?((state.user?.name||state.user?.email||"我的账户")+" · 专属控制台"):"Auth 登录";
+   $("xauthHeroLabel").textContent=authed?"个人控制台":"登录";
   }
   if($("xauthKeyLoginBtn")){
    $("xauthKeyLoginBtn").href=authed?"/user/":"/api/auth/login";
    const span=$("xauthKeyLoginBtn").querySelector("span");
-   if(span)span.textContent=authed?"进入我的专属控制台 ("+(state.user?.email||state.user?.name||"已登录")+")":"使用 Auth 账号登录 · 获取专属密钥与控制台";
+   if(span)span.textContent=authed?"进入个人控制台":"登录获取个人密钥";
   }
  } catch {}
 }
