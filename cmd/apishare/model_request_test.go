@@ -2,9 +2,96 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
+
+func TestParseModelRequestSpec1M(t *testing.T) {
+	const oneM = 1048576
+	for _, tc := range []struct {
+		raw, base string
+		ctx       int
+		thinking  string
+	}{
+		{"model[1m]", "model", oneM, ""},
+		{"model[1M]", "model", oneM, ""},
+		{"model[1M][1m]", "model", oneM, ""},
+		{"model [1m]", "model", oneM, ""},
+		{" model[1m] ", "model", oneM, ""},
+		{"model[1m]-preview", "model[1m]-preview", 0, ""},
+		{"[1m]", "[1m]", 0, ""},
+		{" [1m]", "[1m]", 0, ""},
+		{"[1M][1m]", "[1M][1m]", 0, ""},
+		{"model", "model", 0, ""},
+		{"model[2m]", "model[2m]", 0, ""},
+		{"model[1m", "model[1m", 0, ""},
+		{"model(1m)", "model", oneM, ""},
+		{"model[1m](high)", "model", oneM, "high"},
+		{"model(high)[1m]", "model", oneM, "high"},
+		{"model(ctx=200k)[1m]", "model", 200000, ""},
+		{"model[1m](ctx=200k)", "model", 200000, ""},
+		{"model(foo)", "model(foo)", 0, ""},
+		{"model(foo)[1m]", "model(foo)", oneM, ""},
+	} {
+		want := modelRequestSpec{Raw: strings.TrimSpace(tc.raw), BaseModel: tc.base, ContextLimit: tc.ctx, Thinking: tc.thinking}
+		if got := parseModelRequestSpec(tc.raw); got != want {
+			t.Errorf("%q: got %+v, want %+v", tc.raw, got, want)
+		}
+	}
+}
+
+func TestModelSuffixAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		requested, bound, exhausted string
+		want                        int
+	}{
+		{"model[1m]", "model", "", http.StatusOK},
+		{"model[1m]", "model[1m]", "", http.StatusOK},
+		{"model(1m)", "model(1m)", "", http.StatusOK},
+		{"model[1m]", "other", "", http.StatusForbidden},
+		{"model[1m]", "model", "model", http.StatusPaymentRequired},
+		{"model[1m]", "model[1m]", "model[1m]", http.StatusPaymentRequired},
+	} {
+		ak := ApiKey{Models: tc.bound}
+		if tc.exhausted != "" {
+			ak.ModelQuotas = map[string]ModelQuota{tc.exhausted: {QuotaUSD: 1, UsedUSD: 1}}
+		}
+		if got := relayModelStatus(ak, tc.requested, parseModelRequestSpec(tc.requested).BaseModel); got != tc.want {
+			t.Errorf("%+v: got status %d", tc, got)
+		}
+	}
+}
+
+func TestModelSuffixNativeRelay(t *testing.T) {
+	modelsTestDB(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model string `json:"model"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Model != "model" {
+			t.Errorf("upstream model = %q, err = %v", body.Model, err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"id":"fixture","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
+	}))
+	defer upstream.Close()
+	ak := &ApiKey{Key: "sk-model-suffix", Enabled: true, Models: "model", QPS: 100, Concurrency: 10}
+	if err := dbInsertKey(ak); err != nil {
+		t.Fatal(err)
+	}
+	if err := dbInsertUpstream(&Upstream{Type: "anthropic", BaseURL: upstream.URL, APIKey: "fixture", Models: "model", Enabled: true, Weight: 1}); err != nil {
+		t.Fatal(err)
+	}
+	r := gin.New()
+	r.POST("/v1/messages", keyAuth(), keyRateLimit(), relayHandler(FormatAnthropic, false))
+	w := deploymentRequest(r, "POST", "/v1/messages", ak.Key, `{"model":"model[1m]","max_tokens":10,"messages":[{"role":"user","content":"hi"}]}`)
+	deploymentJSON(t, w, http.StatusOK)
+}
 
 func TestExplicitModelOptionsPreserveContextAndNativeExtensions(t *testing.T) {
 	resetModelLimitsForTest(t)

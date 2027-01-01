@@ -185,6 +185,28 @@ func TestOpenCodeRelayAndDiagnosticsHeaders(t *testing.T) {
 	}
 }
 
+func TestOpenCodeV2HeadersTraceIdentity(t *testing.T) {
+	session, _ := newOpenCodeSessionID()
+	incoming := http.Header{}
+	first := httptest.NewRequest("POST", "http://upstream.invalid/v1/responses", nil)
+	second := httptest.NewRequest("POST", "http://upstream.invalid/v1/responses", nil)
+	setOpenCodeV2Headers(first, FormatOpenAIResponse, session, incoming)
+	setOpenCodeV2Headers(second, FormatOpenAIResponse, session, incoming)
+	b3First := first.Header.Get("b3")
+	b3Second := second.Header.Get("b3")
+	traceFirst := first.Header.Get("traceparent")
+	traceSecond := second.Header.Get("traceparent")
+	if b3First == "" || traceFirst == "" || b3First == b3Second || traceFirst == traceSecond {
+		t.Fatalf("per-request trace/span identity was not unique: b3=%q/%q traceparent=%q/%q", b3First, b3Second, traceFirst, traceSecond)
+	}
+	if strings.Split(traceFirst, "-")[1] != strings.Split(traceSecond, "-")[1] {
+		t.Fatalf("session trace IDs differ: %q / %q", traceFirst, traceSecond)
+	}
+	if strings.Split(b3First, "-")[0] != strings.Split(b3Second, "-")[0] {
+		t.Fatalf("session b3 trace IDs differ: %q / %q", b3First, b3Second)
+	}
+}
+
 func TestOpenCodeExplicitOverridesAndChildIdentity(t *testing.T) {
 	session, _ := newOpenCodeSessionID()
 	child, _ := newOpenCodeSessionID()

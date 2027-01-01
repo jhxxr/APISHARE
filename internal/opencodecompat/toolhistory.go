@@ -35,14 +35,14 @@ func officialToolCandidates(name string) []string {
 	}
 }
 
-func bindOfficialToolAliases(renames *ToolRenames, v1 bool) {
+func bindOfficialToolAliases(renames *ToolRenames, v1 bool, renamedClientNames map[string]bool) {
 	for _, official := range officialToolNames(v1) {
-		// A native tool declared under this exact name takes precedence.
-		if _, ok := renames.Wire(official); ok {
-			renames.BindOfficial(official, official)
-			continue
-		}
+		// Only renamed client tools can be aliases. Native declarations are
+		// already exact official names and must not be rebound to another tool.
 		for _, candidate := range append([]string{official}, officialToolCandidates(official)...) {
+			if !renamedClientNames[candidate] {
+				continue
+			}
 			client, _ := renames.Resolve(candidate)
 			if _, ok := renames.Wire(client); ok {
 				renames.BindOfficial(official, client)

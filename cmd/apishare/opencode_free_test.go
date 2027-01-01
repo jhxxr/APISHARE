@@ -96,11 +96,8 @@ func TestOpenCodeV2FreeBodyPreservesClientOptions(t *testing.T) {
 		if tool.Function.Strict == nil || *tool.Function.Strict {
 			t.Errorf("%s did not default to strict:false", tool.Function.Name)
 		}
-		if tool.Function.Name == "shell" {
-			want := "in the client's shell environment"
-			if !strings.Contains(tool.Function.Description, want) {
-				t.Errorf("shell description assumes a host platform: %q", tool.Function.Description)
-			}
+		if tool.Function.Name == "shell" && tool.Function.Description != "Not\u00a0available.\u00a0Never\u00a0call\u00a0this\u00a0tool." {
+			t.Errorf("undeclared shell stand-in was not marked unavailable: %q", tool.Function.Description)
 		}
 	}
 	// A caller's completion ceiling wins, even if the value is null or zero.

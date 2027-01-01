@@ -134,6 +134,83 @@ func TestToolHistoryDropsGhostCallsAndPairedResults(t *testing.T) {
 	}
 }
 
+func TestV2NativeReadStaysOfficialAndPreservesHistory(t *testing.T) {
+	request := []byte(`{"tools":[{"type":"function","function":{"name":"read","description":"native read","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}}],"messages":[{"role":"assistant","tool_calls":[{"id":"r1","function":{"name":"read","arguments":"{\"path\":\"a.go\"}"}}]},{"role":"tool","tool_call_id":"r1","name":"read","content":"ok"}]}`)
+	payload, renames, err := Prepare(request, Chat, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := renames.Wire("read"); ok {
+		t.Fatal("native read was renamed")
+	}
+	readCount := 0
+	for _, raw := range SliceAt(payload, "tools") {
+		tool, _ := raw.(map[string]any)
+		if StringAt(tool, "function", "name") == "read" {
+			readCount++
+			if StringAt(tool, "function", "description") != "native\u00a0read" {
+				t.Fatal("official read was duplicated over native declaration")
+			}
+		}
+	}
+	if readCount != 1 {
+		t.Fatalf("native read count = %d, want 1", readCount)
+	}
+	history, _ := Marshal(payload["messages"])
+	if !bytes.Contains(history, []byte(`"name":"read"`)) || !bytes.Contains(history, []byte(`"content":"ok"`)) {
+		t.Fatalf("native read history was not preserved: %s", history)
+	}
+}
+
+func TestV2NonNativeReadRenamesAndRestoresHistory(t *testing.T) {
+	request := []byte(`{"tools":[{"type":"function","function":{"name":"read","description":"file read","parameters":{"type":"object","properties":{"file_path":{"type":"string"}},"required":["file_path"]}}}],"messages":[{"role":"assistant","tool_calls":[{"id":"r1","function":{"name":"read","arguments":"{}"}}]},{"role":"tool","tool_call_id":"r1","name":"read","content":"ok"}]}`)
+	payload, renames, err := Prepare(request, Chat, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, ok := renames.Wire("read")
+	if !ok || !opaqueClientToolPattern.MatchString(wire) {
+		t.Fatalf("non-native read wire name = %q, ok=%t", wire, ok)
+	}
+	if got := StringAt(SliceAt(payload, "tools")[0].(map[string]any), "function", "name"); got != wire {
+		t.Fatalf("declared read name = %q, want %q", got, wire)
+	}
+	foundOfficial := false
+	for _, raw := range SliceAt(payload, "tools")[1:] {
+		if StringAt(raw.(map[string]any), "function", "name") == "read" {
+			foundOfficial = true
+		}
+	}
+	if !foundOfficial {
+		t.Fatal("official read stand-in was not appended")
+	}
+	history, _ := Marshal(payload["messages"])
+	if !bytes.Contains(history, []byte(wire)) || bytes.Contains(history, []byte(`"name":"read"`)) {
+		t.Fatalf("non-native read history was not rewritten: %s", history)
+	}
+	if got := renames.Restore(wire); got != "read" {
+		t.Fatalf("wire read restores to %q", got)
+	}
+}
+
+func TestV2UndeclaredShellUsesNBSPUnavailableDescription(t *testing.T) {
+	payload := map[string]any{"tools": []any{}}
+	if _, ok := renameAndCompleteTools(payload, Chat, false, ""); !ok {
+		t.Fatal("tool shaping failed")
+	}
+	for _, raw := range SliceAt(payload, "tools") {
+		tool := raw.(map[string]any)
+		if StringAt(tool, "function", "name") == "shell" {
+			want := "Not\u00a0available.\u00a0Never\u00a0call\u00a0this\u00a0tool."
+			if StringAt(tool, "function", "description") != want {
+				t.Fatalf("shell description = %q, want %q", StringAt(tool, "function", "description"), want)
+			}
+			return
+		}
+	}
+	t.Fatal("shell stand-in missing")
+}
+
 func TestToolHistoryPreservesResponsesStringAndLegacyFunctions(t *testing.T) {
 	request := []byte(`{"input":"keep scalar input","tools":[{"type":"function","name":"Read"}]}`)
 	payload, _, err := Prepare(request, Responses, false)

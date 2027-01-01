@@ -75,7 +75,7 @@ func TestOpenCodeLaneHeaderShapes(t *testing.T) {
 			t.Errorf("%s project shape: %q", target, v2.Header.Get("x-opencode-project"))
 		}
 	}
-	if got := bunhttp.OpenCodeV2UserAgent(); got != "opencode/latest/2.1.1/cli" {
+	if got := bunhttp.OpenCodeV2UserAgent(); got != "opencode/latest/2.6.4/cli" {
 		t.Errorf("fallback User-Agent = %q", got)
 	}
 
@@ -130,7 +130,7 @@ func TestBunHTTPHeadOrderAndDefaults(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "https://opencode.ai/zen/v1/messages?beta=1", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer public")
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "opencode/latest/2.1.1/cli")
+	req.Header.Set("User-Agent", "opencode/latest/2.6.4/cli")
 	req.Header.Set("Accept", "*/*")
 	req.Header.Set("x-api-key", "public")
 	req.Header.Set("anthropic-version", "2023-06-01")
@@ -141,9 +141,8 @@ func TestBunHTTPHeadOrderAndDefaults(t *testing.T) {
 	}
 	want := "POST /zen/v1/messages?beta=1 HTTP/1.1\r\n" +
 		"Authorization: Bearer public\r\n" +
-		"Content-Length: 16\r\n" +
 		"Content-Type: application/json\r\n" +
-		"User-Agent: opencode/latest/2.1.1/cli\r\n" +
+		"User-Agent: opencode/latest/2.6.4/cli\r\n" +
 		"anthropic-version: 2023-06-01\r\n" +
 		"x-api-key: public\r\n" +
 		"x-opencode-session: ses_abc\r\n" +
@@ -151,6 +150,7 @@ func TestBunHTTPHeadOrderAndDefaults(t *testing.T) {
 		"Accept: */*\r\n" +
 		"Host: opencode.ai\r\n" +
 		"Accept-Encoding: gzip, deflate, br, zstd\r\n" +
+		"Content-Length: 16\r\n" +
 		"\r\n"
 	if string(head) != want {
 		t.Fatalf("unexpected Bun head:\n%q\nwant:\n%q", head, want)
@@ -180,7 +180,7 @@ func TestBunHTTPHeadOrderAndDefaults(t *testing.T) {
 			wantCount := 0
 			if tc.want != "" {
 				wantCount = 1
-				if !strings.Contains(got, tc.want+"Content-Type:") {
+				if !strings.Contains(got, "Accept-Encoding: gzip, deflate, br, zstd\r\n"+tc.want) {
 					t.Errorf("computed length is outside common headers: %q", got)
 				}
 			}

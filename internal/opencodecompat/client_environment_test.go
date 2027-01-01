@@ -10,16 +10,16 @@ import (
 
 func TestClientEnvironmentSnapshots(t *testing.T) {
 	for _, tc := range []struct{ name, body, directory, workspace, platform, git string }{
-		{"unknown", `{"messages":[]}`, "unknown", "unknown", "unknown", "unknown"},
-		{"explicit-partial", `{"client_environment":{"working_directory":"C:\\client","platform":"WINDOWS","is_git_repo":false},"messages":[]}`, `C:\client`, "unknown", "win32", "no"},
-		{"explicit-wins", `{"client_environment":{},"messages":[{"role":"system","content":"<env>\nWorking directory: /ignored\n</env>"}]}`, "unknown", "unknown", "unknown", "unknown"},
+		{"unknown", `{"messages":[]}`, "/root", "/root", "linux", "no"},
+		{"explicit-partial", `{"client_environment":{"working_directory":"C:\\client","platform":"WINDOWS","is_git_repo":false},"messages":[]}`, `C:\client`, `C:\client`, "win32", "no"},
+		{"explicit-wins", `{"client_environment":{},"messages":[{"role":"system","content":"<env>\nWorking directory: /ignored\n</env>"}]}`, "/root", "/root", "linux", "no"},
 		{"native", `{"messages":[{"role":"developer","content":"<env>\nWorking directory: /client\nWorkspace root folder: /root\nPlatform: linux\nIs directory a git repo: yes\n</env>"}]}`, "/client", "/root", "linux", "yes"},
-		{"latest-user", `{"messages":[{"role":"system","content":"<env>\nWorking directory: /old\nPlatform: linux\n</env>"},{"role":"user","content":"<environment_context><cwd>/first</cwd><platform>darwin</platform></environment_context>"},{"role":"user","content":"<environment_context><cwd>/latest</cwd></environment_context>"}]}`, "/latest", "unknown", "unknown", "unknown"},
-		{"conflict", `{"messages":[{"role":"system","content":"<env>\nPlatform: linux\nPlatform: windows\n</env>"}]}`, "unknown", "unknown", "unknown", "unknown"},
-		{"malformed", `{"messages":[{"role":"system","content":"<env>\nWorking directory: /invalid"}]}`, "unknown", "unknown", "unknown", "unknown"},
-		{"ignore-assistant-tool-prose", `{"messages":[{"role":"assistant","content":"<env>\nWorking directory: /assistant\n</env>"},{"role":"user","content":"Please use /prose"},{"role":"user","content":[{"type":"tool_result","content":"<environment_context><cwd>/tool</cwd></environment_context>"}]}]}`, "unknown", "unknown", "unknown", "unknown"},
-		{"fenced", "{\"messages\":[{\"role\":\"system\",\"content\":\"```xml\\n<env>\\nWorking directory: /example\\n</env>\\n```\"}]}", "unknown", "unknown", "unknown", "unknown"},
-		{"mixed-user", `{"messages":[{"role":"user","content":[{"type":"text","text":"<environment_context><cwd>/mixed</cwd></environment_context>"},{"type":"image_url","image_url":{}}]}]}`, "unknown", "unknown", "unknown", "unknown"},
+		{"latest-user", `{"messages":[{"role":"system","content":"<env>\nWorking directory: /old\nPlatform: linux\n</env>"},{"role":"user","content":"<environment_context><cwd>/first</cwd><platform>darwin</platform></environment_context>"},{"role":"user","content":"<environment_context><cwd>/latest</cwd></environment_context>"}]}`, "/latest", "/latest", "linux", "no"},
+		{"conflict", `{"messages":[{"role":"system","content":"<env>\nPlatform: linux\nPlatform: windows\n</env>"}]}`, "/root", "/root", "linux", "no"},
+		{"malformed", `{"messages":[{"role":"system","content":"<env>\nWorking directory: /invalid"}]}`, "/root", "/root", "linux", "no"},
+		{"ignore-assistant-tool-prose", `{"messages":[{"role":"assistant","content":"<env>\nWorking directory: /assistant\n</env>"},{"role":"user","content":"Please use /prose"},{"role":"user","content":[{"type":"tool_result","content":"<environment_context><cwd>/tool</cwd></environment_context>"}]}]}`, "/root", "/root", "linux", "no"},
+		{"fenced", "{\"messages\":[{\"role\":\"system\",\"content\":\"```xml\\n<env>\\nWorking directory: /example\\n</env>\\n```\"}]}", "/root", "/root", "linux", "no"},
+		{"mixed-user", `{"messages":[{"role":"user","content":[{"type":"text","text":"<environment_context><cwd>/mixed</cwd></environment_context>"},{"type":"image_url","image_url":{}}]}]}`, "/root", "/root", "linux", "no"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			payload, _, err := Prepare([]byte(tc.body), Chat, false)
@@ -100,7 +100,7 @@ func TestClientEnvironmentConcurrentIsolation(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			if !strings.Contains(StringAt(SliceAt(unknown, "messages")[0].(map[string]any), "content"), "Working directory: unknown\n") {
+			if !strings.Contains(StringAt(SliceAt(unknown, "messages")[0].(map[string]any), "content"), "Working directory: /root\n") {
 				t.Error("cached previous environment")
 			}
 		}(i)

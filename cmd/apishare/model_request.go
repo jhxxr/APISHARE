@@ -18,15 +18,29 @@ type modelRequestSpec struct {
 	ContextLimit int    // >0 when explicit context window limit is specified
 }
 
+// Claude Code's [1m] may appear on either side of parenthesized options.
+func (spec *modelRequestSpec) strip1MSuffix() {
+	base := spec.BaseModel
+	for strings.HasSuffix(base, "[1m]") || strings.HasSuffix(base, "[1M]") {
+		base = strings.TrimSpace(base[:len(base)-len("[1m]")])
+	}
+	if base == "" || base == spec.BaseModel {
+		return
+	}
+	spec.BaseModel = base
+	if spec.ContextLimit == 0 {
+		spec.ContextLimit = parseTokenCountSpec("1m")
+	}
+}
+
 func parseModelRequestSpec(raw string) modelRequestSpec {
 	trimmed := strings.TrimSpace(raw)
 	spec := modelRequestSpec{
 		Raw:       trimmed,
 		BaseModel: trimmed,
 	}
-	if trimmed == "" {
-		return spec
-	}
+	spec.strip1MSuffix()
+	trimmed = spec.BaseModel
 	openIdx := strings.LastIndex(trimmed, "(")
 	if openIdx <= 0 || !strings.HasSuffix(trimmed, ")") {
 		return spec
@@ -40,7 +54,7 @@ func parseModelRequestSpec(raw string) modelRequestSpec {
 	var recognized bool
 	var thinking string
 	var budget int
-	var ctxLimit int
+	ctxLimit := spec.ContextLimit
 
 	tokens := strings.FieldsFunc(inner, func(r rune) bool {
 		return r == ',' || r == ';' || r == '|' || r == ' '
@@ -110,6 +124,7 @@ func parseModelRequestSpec(raw string) modelRequestSpec {
 	spec.Thinking = thinking
 	spec.BudgetTokens = budget
 	spec.ContextLimit = ctxLimit
+	spec.strip1MSuffix()
 	return spec
 }
 

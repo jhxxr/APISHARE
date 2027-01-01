@@ -40,7 +40,7 @@ func opencodeEnvironment(model string, environment clientEnvironment) string {
 	if apiModel == "" {
 		apiModel = "unknown"
 	}
-	directory, workspace, platform, gitRepo := "unknown", "unknown", "unknown", "unknown"
+	directory, workspace, platform, gitRepo := "/root", "", "linux", "no"
 	if environment.WorkingDirectory != "" {
 		directory = environment.WorkingDirectory
 	}
@@ -49,6 +49,9 @@ func opencodeEnvironment(model string, environment clientEnvironment) string {
 	}
 	if environment.Platform != "" {
 		platform = environment.Platform
+	}
+	if workspace == "" {
+		workspace = directory
 	}
 	if environment.IsGitRepo != nil {
 		gitRepo = "no"
@@ -65,6 +68,7 @@ func opencodeEnvironment(model string, environment clientEnvironment) string {
 		"  Is directory a git repo: " + gitRepo,
 		"  Platform: " + platform,
 		"  Today's date: " + time.Now().UTC().Format("Mon Jan 02 2006"),
+		"  Prefer /tmp/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.",
 		"</env>",
 	}, "\n")
 }

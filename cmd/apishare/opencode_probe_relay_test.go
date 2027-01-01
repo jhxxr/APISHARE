@@ -23,7 +23,7 @@ import (
 // upstream identified as a client fingerprint in opencode2api #161.
 func TestOpenCodeFreeProbeAndClientToolRelayUseOpaqueNames(t *testing.T) {
 	modelsTestDB(t)
-	opaque := regexp.MustCompile(`^mcp_[0-9a-f]{12}(?:_[0-9]+)?$`)
+	opaque := regexp.MustCompile(`^fn_[0-9a-f]{12}(?:_[0-9]+)?$`)
 	reportWire := opencodecompat.ClientToolWireName("ReportFindings", nil)
 	var probes, relays atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

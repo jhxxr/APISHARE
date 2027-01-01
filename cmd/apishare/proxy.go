@@ -173,6 +173,17 @@ func pickSessionModelUpstream(format clientFormat, model string, skey string, tr
 	return up, err
 }
 
+// Either spelling can grant access, but neither can bypass an exhausted quota.
+func relayModelStatus(ak ApiKey, requested, base string) int {
+	if !ak.allowsModel(requested) && (base == requested || !ak.allowsModel(base)) {
+		return http.StatusForbidden
+	}
+	if ak.quotaExhausted(requested) || (base != requested && ak.quotaExhausted(base)) {
+		return http.StatusPaymentRequired
+	}
+	return http.StatusOK
+}
+
 // relayHandler 返回转发处理器（一种客户端格式一个实例）。
 func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -205,16 +216,16 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 			cr.Stream = method == "streamGenerateContent"
 		}
 
-		if !ak.allowsModel(cr.Model) {
+		requestedModel := cr.Model
+		spec := parseModelRequestSpec(requestedModel)
+		switch relayModelStatus(ak, requestedModel, spec.BaseModel) {
+		case http.StatusForbidden:
 			writeFormatError(c, format, http.StatusForbidden, "model is not allowed for this API key")
 			return
-		}
-		if ak.quotaExhausted(cr.Model) {
+		case http.StatusPaymentRequired:
 			writeFormatError(c, format, http.StatusPaymentRequired, "quota exhausted for model "+cr.Model)
 			return
 		}
-		requestedModel := cr.Model
-		spec := parseModelRequestSpec(requestedModel)
 		if spec.BaseModel != "" {
 			cr.Model = spec.BaseModel
 		}
@@ -253,7 +264,7 @@ func relayHandler(format clientFormat, nativeOnly bool) gin.HandlerFunc {
 				if processed.Changed {
 					body = processed.Body
 					cr, perr = parseClientRequest(format, body, pathModel)
-					if perr != nil || cr.Model == "" || !ak.allowsModel(cr.Model) || ak.quotaExhausted(cr.Model) {
+					if perr != nil || cr.Model == "" || relayModelStatus(ak, cr.Model, parseModelRequestSpec(cr.Model).BaseModel) != http.StatusOK {
 						writeFormatError(c, format, http.StatusBadRequest, "redacted request could not be safely validated")
 						return
 					}

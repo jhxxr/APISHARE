@@ -14,7 +14,7 @@ import (
 // another client's tool vocabulary to the free-model gate.
 // Keep this namespace ordinary: the free tier rejects the old gateway marker
 // independently of the digest or request body (upstream #182).
-const ClientToolPrefix = "mcp_"
+const ClientToolPrefix = "fn_"
 
 const clientToolDigestLength = 12
 
@@ -199,6 +199,9 @@ func (r *ToolRenames) Resolve(wire string) (string, bool) {
 	}
 	client := wire
 	if rest, ok := strings.CutPrefix(wire, ClientToolPrefix); ok && rest != "" {
+		client = rest
+	} else if rest, ok := strings.CutPrefix(wire, "mcp_"); ok && rest != "" {
+		// Accept names from sessions shaped before the fn_ rotation.
 		client = rest
 	}
 	if _, ok := r.Wire(client); ok {

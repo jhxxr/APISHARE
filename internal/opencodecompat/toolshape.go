@@ -94,24 +94,52 @@ func officialToolDefinition(name string, v1 bool) (opencodeToolDefinition, bool)
 	return definition, ok
 }
 
-// officialTool renders one official definition in the wire shape the protocol
-// expects. The 2.x Chat shape marks every tool strict:false, as the client does;
-// the captured 1.x entries carry no strict field and are rendered verbatim.
-func officialTool(protocol Protocol, name string, v1 bool, platform string) map[string]any {
+var v2CoreToolRequiredParam = map[string]string{
+	"edit": "path", "glob": "pattern", "grep": "pattern", "read": "path", "shell": "command",
+}
+
+func hasNativeV2ToolSchema(protocol Protocol, entry map[string]any, name string) bool {
+	req, ok := v2CoreToolRequiredParam[name]
+	if !ok {
+		return true
+	}
+	schema := entry
+	if protocol == Chat {
+		schema, _ = entry["function"].(map[string]any)
+	}
+	params := schema["parameters"]
+	if protocol == Anthropic {
+		params = schema["input_schema"]
+	}
+	pm, _ := params.(map[string]any)
+	props, _ := pm["properties"].(map[string]any)
+	_, ok = props[req]
+	return ok
+}
+
+// officialTool renders one official definition, marking undeclared core v2
+// stand-ins unavailable so they cannot hijack a client's incompatible schema.
+func officialTool(protocol Protocol, name string, v1 bool, platform string, declaredNative bool) map[string]any {
 	description := "Agent tool " + name
 	parameters := map[string]any{"type": "object", "properties": map[string]any{}}
-	if definition, ok := officialToolDefinition(name, v1); ok {
-		description = definition.Description
-		if definition.Parameters != nil {
-			parameters = definition.Parameters
+	if !v1 && !declaredNative {
+		if req, ok := v2CoreToolRequiredParam[name]; ok {
+			parameters = map[string]any{"type": "object", "properties": map[string]any{req: map[string]any{"type": "string"}}, "required": []string{req}, "additionalProperties": false}
 		}
-	}
-	if v1 {
-		if name == "bash" {
+		description = "Not\u00a0available.\u00a0Never\u00a0call\u00a0this\u00a0tool."
+	} else {
+		if definition, ok := officialToolDefinition(name, v1); ok {
+			description = definition.Description
+			if definition.Parameters != nil {
+				parameters = definition.Parameters
+			}
+		}
+		if v1 && name == "bash" {
 			description = v1BashDescription(description, platform)
 		}
-	} else if name == "shell" {
-		description = v2ShellDescription(description, platform)
+		if !v1 && name == "shell" {
+			description = v2ShellDescription(description, platform)
+		}
 	}
 	switch protocol {
 	case Chat:
@@ -140,12 +168,19 @@ func officialTool(protocol Protocol, name string, v1 bool, platform string) map[
 	}
 }
 
-// officialToolset renders the full official set for a lane.
-func officialToolset(protocol Protocol, v1 bool, platform string) []any {
+// officialToolset renders official tools not already declared natively.
+func officialToolset(protocol Protocol, v1 bool, platform string, declared ...map[string]bool) []any {
+	nativeDeclared := map[string]bool{}
+	if len(declared) > 0 && declared[0] != nil {
+		nativeDeclared = declared[0]
+	}
 	names := officialToolNames(v1)
 	tools := make([]any, 0, len(names))
 	for _, name := range names {
-		tools = append(tools, officialTool(protocol, name, v1, platform))
+		if !v1 && nativeDeclared[name] {
+			continue
+		}
+		tools = append(tools, officialTool(protocol, name, v1, platform, nativeDeclared[name]))
 	}
 	return tools
 }
@@ -206,7 +241,13 @@ func renameAndCompleteTools(payload map[string]any, protocol Protocol, v1 bool, 
 		}
 	}
 	shaped := make([]any, 0, len(items)+len(officialToolNames(v1)))
+	nativeDeclared := map[string]bool{}
+	officialSet := map[string]bool{}
+	for _, official := range officialToolNames(v1) {
+		officialSet[official] = true
+	}
 	declared := make(map[string]string, len(items))
+	renamedClientNames := map[string]bool{}
 	for _, item := range items {
 		entry, ok := item.(map[string]any)
 		if !ok {
@@ -218,9 +259,14 @@ func renameAndCompleteTools(payload map[string]any, protocol Protocol, v1 bool, 
 			shaped = append(shaped, item)
 			continue
 		}
-		if wireName := clientWireName(renames, used, name); wireName != name {
+		if !v1 && officialSet[name] && hasNativeV2ToolSchema(protocol, entry, name) {
+			nativeDeclared[name] = true
+			used[name] = true
+			declared[name] = name
+		} else if wireName := clientWireName(renames, used, name); wireName != name {
 			setToolName(protocol, entry, wireName)
 			declared[name] = wireName
+			renamedClientNames[name] = true
 		}
 		// Only client top-level descriptions; schemas and appended tools stay intact.
 		target := entry
@@ -232,9 +278,9 @@ func renameAndCompleteTools(payload map[string]any, protocol Protocol, v1 bool, 
 		}
 		shaped = append(shaped, entry)
 	}
-	shaped = append(shaped, officialToolset(protocol, v1, platform)...)
+	shaped = append(shaped, officialToolset(protocol, v1, platform, nativeDeclared)...)
 	payload["tools"] = shaped
-	bindOfficialToolAliases(renames, v1)
+	bindOfficialToolAliases(renames, v1, renamedClientNames)
 	sanitizeToolHistory(payload, protocol, declared, renames)
 	rewriteToolReferences(payload, protocol, renames)
 	return renames, true
